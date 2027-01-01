@@ -1073,6 +1073,14 @@
 // ENHANCEMENTS: VISUAL SERIES TRACKER + HAPTICS + EQUIPMENT ADVICE
 // ============================================================================
 const COMPLETED_SETS_STORAGE_KEY = "gym_completed_sets_v2";
+const SESSION_STORAGE_KEY = "gym_active_session_v1";
+const VALID_SESSION_STAGES = new Set([
+  "IDLE", "PREP", "WORK", "CONFIRM_REPS",
+  "REST_SET", "SETUP_WEIGHTS", "REST_AFTER_SETUP",
+  "WARMUP_PREP", "WARMUP_WORK", "WARMUP_REST"
+]);
+let isRestoringSession = false;
+let vitaminsTaken = {};
 
 function getTodayDateKey() {
   const now = new Date();
@@ -1155,6 +1163,222 @@ const initialCompletedState = loadCompletedSets();
 let completedSetsDate = initialCompletedState.date;
 let exerciseCompletedSets = initialCompletedState.sets;
 let pendingPartReps = [];
+
+function saveSessionState() {
+  if (isRestoringSession) return;
+  try {
+    const payload = {
+      date: completedSetsDate,
+      blockKey: currentBlockKey,
+      activeExIdx,
+      currentExIdx,
+      currentSet,
+      currentPartIdx,
+      exerciseProgress,
+      pendingPartReps,
+      warmupCompletedMap,
+      currentWarmupStep,
+      setupPhaseReason,
+      stage,
+      confirmedReps,
+      currentWorkSeconds,
+      lastSetupLoggedSeconds,
+      setupStartTime,
+      lastSetupCountedSec,
+      restTargetEndTime,
+      lastRestCountedAt,
+      warmupRestRemainingSeconds,
+      restRemainingSeconds,
+      totalWorkSec,
+      totalSetupSec,
+      totalRestSec,
+      preWorkoutTaken,
+      vitaminsTaken
+    };
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+  } catch (e) {}
+}
+
+function clearSessionState() {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch (e) {}
+}
+
+function loadSessionState() {
+  const today = getTodayDateKey();
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      clearSessionState();
+      return null;
+    }
+    if (parsed.date !== today || !Object.prototype.hasOwnProperty.call(RUTINA, parsed.blockKey)) {
+      clearSessionState();
+      return null;
+    }
+    return parsed;
+  } catch (e) {
+    clearSessionState();
+    return null;
+  }
+}
+
+function toSafeNonNegInt(val, fallback = 0) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.floor(n));
+}
+
+function sanitizeExerciseProgress(rawProgress, block) {
+  const clean = {};
+  if (!rawProgress || typeof rawProgress !== "object" || Array.isArray(rawProgress)) return clean;
+  const exMap = {};
+  block.ejercicios.forEach(e => { exMap[e.id] = e; });
+  Object.keys(rawProgress).forEach(exId => {
+    const ex = exMap[exId];
+    const entry = rawProgress[exId];
+    if (!ex || !entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const s = Math.min(ex.series, Math.max(1, toSafeNonNegInt(entry.currentSet, getNextUncompletedSet(ex))));
+    const maxPart = Math.max(0, getTotalPartsForCurrentSet(ex, s) - 1);
+    const p = Math.min(maxPart, toSafeNonNegInt(entry.currentPartIdx, 0));
+    clean[exId] = { currentSet: s, currentPartIdx: p };
+  });
+  return clean;
+}
+
+function applyVitaminUIState() {
+  ["multi", "crea", "omega", "magnesio"].forEach(k => {
+    const el = document.getElementById("vit-" + k);
+    if (el) el.classList.toggle("active", Boolean(vitaminsTaken[k]));
+  });
+}
+
+function restoreSessionIfExists() {
+  const saved = loadSessionState();
+  if (!saved) return false;
+
+  const block = RUTINA[saved.blockKey];
+  if (!block || !Array.isArray(block.ejercicios) || block.ejercicios.length === 0) {
+    clearSessionState();
+    return false;
+  }
+
+  isRestoringSession = true;
+  try {
+    clearTimers();
+    currentBlockKey = saved.blockKey;
+    const maxIdx = block.ejercicios.length - 1;
+    activeExIdx = Math.min(maxIdx, toSafeNonNegInt(saved.activeExIdx, 0));
+    currentExIdx = Math.min(maxIdx, toSafeNonNegInt(saved.currentExIdx, 0));
+
+    exerciseProgress = sanitizeExerciseProgress(saved.exerciseProgress, block);
+    warmupCompletedMap = (saved.warmupCompletedMap && typeof saved.warmupCompletedMap === "object" && !Array.isArray(saved.warmupCompletedMap))
+      ? saved.warmupCompletedMap
+      : {};
+    pendingPartReps = Array.isArray(saved.pendingPartReps)
+      ? saved.pendingPartReps.map(r => toSafeNonNegInt(r, 0))
+      : [];
+
+    const activeEx = getActiveEx();
+    const savedSetNum = Number(saved.currentSet);
+    currentSet = (Number.isInteger(savedSetNum) && savedSetNum >= 1)
+      ? Math.min(savedSetNum, activeEx.series)
+      : getNextUncompletedSet(activeEx);
+    const maxPart = Math.max(0, getTotalPartsForCurrentSet(activeEx, currentSet) - 1);
+    currentPartIdx = Math.min(maxPart, toSafeNonNegInt(saved.currentPartIdx, 0));
+
+    currentWarmupStep = (toSafeNonNegInt(saved.currentWarmupStep, 1) === 2) ? 2 : 1;
+    setupPhaseReason = (saved.setupPhaseReason === "warmup") ? "warmup" : "change";
+    confirmedReps = Math.max(1, toSafeNonNegInt(saved.confirmedReps, getTargetRepsForCurrentPart(activeEx, currentPartIdx)));
+    currentWorkSeconds = toSafeNonNegInt(saved.currentWorkSeconds, 0);
+    lastSetupLoggedSeconds = toSafeNonNegInt(saved.lastSetupLoggedSeconds, 0);
+    totalWorkSec = toSafeNonNegInt(saved.totalWorkSec, 0);
+    totalSetupSec = toSafeNonNegInt(saved.totalSetupSec, 0);
+    totalRestSec = toSafeNonNegInt(saved.totalRestSec, 0);
+    preWorkoutTaken = Boolean(saved.preWorkoutTaken);
+    vitaminsTaken = (saved.vitaminsTaken && typeof saved.vitaminsTaken === "object" && !Array.isArray(saved.vitaminsTaken))
+      ? saved.vitaminsTaken
+      : {};
+
+    ["b1", "b2", "b3"].forEach(k => {
+      const tab = document.getElementById("tab-" + k);
+      if (tab) tab.classList.toggle("active", k === currentBlockKey);
+    });
+    applyVitaminUIState();
+    updateTotalsUI();
+
+    const savedStage = VALID_SESSION_STAGES.has(saved.stage) ? saved.stage : "IDLE";
+    const savedTarget = Number.isFinite(Number(saved.restTargetEndTime)) ? Math.max(0, Number(saved.restTargetEndTime)) : 0;
+    const savedLastCount = Number.isFinite(Number(saved.lastRestCountedAt)) ? Math.max(0, Number(saved.lastRestCountedAt)) : 0;
+    const now = Date.now();
+
+    if ((savedStage === "REST_SET" || savedStage === "REST_AFTER_SETUP") && savedTarget > 0) {
+      let resumedCountAt = now;
+      if (savedLastCount > 0) {
+        const countedUntil = Math.min(now, savedTarget);
+        const elapsed = Math.max(0, Math.floor((countedUntil - savedLastCount) / 1000));
+        totalRestSec += elapsed;
+        resumedCountAt = savedLastCount + elapsed * 1000;
+        updateTotalsUI();
+      }
+      const remaining = Math.max(0, Math.ceil((savedTarget - now) / 1000));
+      if (remaining > 0) {
+        isRestoringSession = false;
+        startRestTimer(savedStage, remaining, savedTarget, currentExIdx, resumedCountAt);
+        return true;
+      }
+      stage = "IDLE";
+      currentExIdx = activeExIdx;
+    } else if (savedStage === "WARMUP_REST") {
+      let resumedCountAt = now;
+      if (savedTarget > 0 && savedLastCount > 0) {
+        const countedUntil = Math.min(now, savedTarget);
+        const elapsed = Math.max(0, Math.floor((countedUntil - savedLastCount) / 1000));
+        totalRestSec += elapsed;
+        resumedCountAt = savedLastCount + elapsed * 1000;
+        updateTotalsUI();
+      }
+      const remaining = savedTarget > 0 ? Math.max(0, Math.ceil((savedTarget - now) / 1000)) : 0;
+      if (remaining > 0) {
+        isRestoringSession = false;
+        startWarmupRest(remaining, savedTarget, currentExIdx, resumedCountAt);
+        return true;
+      }
+      // Si el descanso entre calentamientos ya venció con la app cerrada, queda listo en 00:00 para iniciar el 2 cuando toque
+      stage = "WARMUP_REST";
+      warmupRestRemainingSeconds = 0;
+      restTargetEndTime = 0;
+      currentExIdx = activeExIdx;
+    } else if (savedStage === "SETUP_WEIGHTS" && Number.isFinite(Number(saved.setupStartTime)) && Number(saved.setupStartTime) > 0) {
+      setupStartTime = Number(saved.setupStartTime);
+      lastSetupCountedSec = toSafeNonNegInt(saved.lastSetupCountedSec, 0);
+      currentSetupSeconds = lastSetupCountedSec;
+      stage = "SETUP_WEIGHTS";
+      syncSetupTimerIfActive();
+      timerInterval = setInterval(() => {
+        syncSetupTimerIfActive();
+      }, 1000);
+    } else if (savedStage === "CONFIRM_REPS") {
+      stage = "CONFIRM_REPS";
+      currentExIdx = activeExIdx;
+    } else {
+      // PREP / WORK / WARMUP_PREP / WARMUP_WORK se reanudan en IDLE en el mismo ejercicio y serie
+      stage = "IDLE";
+      currentExIdx = activeExIdx;
+    }
+  } catch (e) {
+    clearSessionState();
+    return false;
+  } finally {
+    isRestoringSession = false;
+  }
+
+  renderAll();
+  return true;
+}
 
 function triggerHaptic(type = "impact", style = "medium") {
   try {
@@ -1321,11 +1545,14 @@ window.addEventListener("DOMContentLoaded", () => {
   const keyInput = document.getElementById("geminiApiKeyInput");
   if (keyInput) keyInput.value = savedKey;
 
-  // Detectar día de la semana automáticamente (1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb)
-  const day = new Date().getDay();
-  if (day === 2 || day === 5) selectBlock("b2");
-  else if (day === 3 || day === 6) selectBlock("b3");
-  else selectBlock("b1");
+  // Si hay una sesión activa de hoy, restaurarla en vez de reiniciar desde 0
+  if (!restoreSessionIfExists()) {
+    // Detectar día de la semana automáticamente (1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb)
+    const day = new Date().getDay();
+    if (day === 2 || day === 5) selectBlock("b2");
+    else if (day === 3 || day === 6) selectBlock("b3");
+    else selectBlock("b1");
+  }
 
   if (gasUrl) syncConfigsFromSheets();
   updateMediaVisibilityUI();
@@ -1334,19 +1561,38 @@ window.addEventListener("DOMContentLoaded", () => {
   syncSetupTimerIfActive();
 });
 
+function resetSessionForNewDay() {
+  clearTimers();
+  clearSessionState();
+  activeExIdx = 0;
+  currentExIdx = 0;
+  warmupCompletedMap = {};
+  isWarmupSet = false;
+  currentWarmupStep = 1;
+  warmupRestRemainingSeconds = 0;
+  setupPhaseReason = "change";
+  lastSetupLoggedSeconds = 0;
+  setupStartTime = 0;
+  lastSetupCountedSec = 0;
+  totalWorkSec = 0;
+  totalSetupSec = 0;
+  totalRestSec = 0;
+  preWorkoutTaken = false;
+  vitaminsTaken = {};
+  applyVitaminUIState();
+  updateTotalsUI();
+  currentSet = 1;
+  currentPartIdx = 0;
+  pendingPartReps = [];
+  renderAll();
+}
+
 function handleResumeFromBackground() {
   const prevDate = completedSetsDate;
   if (stage === "IDLE") {
     ensureCurrentSessionDate();
     if (prevDate !== completedSetsDate) {
-      clearTimers();
-      warmupCompletedMap = {};
-      isWarmupSet = false;
-      currentWarmupStep = 1;
-      currentSet = 1;
-      currentPartIdx = 0;
-      pendingPartReps = [];
-      renderAll();
+      resetSessionForNewDay();
       restoreScoopTimerIfActive();
       return;
     }
@@ -1354,13 +1600,21 @@ function handleResumeFromBackground() {
   restoreScoopTimerIfActive();
   syncRestTimerIfActive();
   syncSetupTimerIfActive();
+  if (stage === "IDLE" && completedSetsDate !== getTodayDateKey()) {
+    ensureCurrentSessionDate();
+    resetSessionForNewDay();
+  }
 }
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     handleResumeFromBackground();
+  } else {
+    saveSessionState();
   }
 });
+window.addEventListener("pagehide", saveSessionState);
+window.addEventListener("beforeunload", saveSessionState);
 window.addEventListener("focus", handleResumeFromBackground);
 
 let showExerciseMedia = localStorage.getItem("gym_show_media") !== "false";
@@ -1511,12 +1765,14 @@ function updateExConfig(field, value) {
       localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
       restRemainingSeconds = normalizedVal;
       lastRestCountedAt = Date.now();
+      saveSessionState();
       renderStageBox();
     } else if (field === "descansoArmado" && stage === "REST_AFTER_SETUP") {
       restTargetEndTime = Date.now() + normalizedVal * 1000;
       localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
       restRemainingSeconds = normalizedVal;
       lastRestCountedAt = Date.now();
+      saveSessionState();
       renderStageBox();
     } else if (field === "descansoCalentamiento" && stage === "WARMUP_REST") {
       const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
@@ -1529,10 +1785,17 @@ function updateExConfig(field, value) {
         startWarmupRoutine(2);
         return;
       }
+      if (!timerInterval) {
+        startWarmupRest(warmupRestRemainingSeconds, restTargetEndTime, currentExIdx);
+        return;
+      }
+      saveSessionState();
       renderStageBox();
     } else if (field === "descansoArmado" && stage === "SETUP_WEIGHTS") {
+      saveSessionState();
       renderStageBox();
     } else if (field === "descansoCalentamiento" && stage === "IDLE") {
+      saveSessionState();
       renderStageBox();
     }
   }
@@ -1605,6 +1868,13 @@ function getTotalPartsForCurrentSet(ex, set = currentSet) {
 }
 
 function selectBlock(blockKey) {
+  const hasActiveProgress = (
+    blockKey !== currentBlockKey &&
+    (stage !== "IDLE" || Object.keys(exerciseProgress).length > 0 || Object.keys(warmupCompletedMap).length > 0)
+  );
+  if (hasActiveProgress && !confirm("Tienes progreso activo en este bloque. ¿Deseas cambiar de bloque y reiniciar el avance actual?")) {
+    return;
+  }
   ensureCurrentSessionDate();
   clearTimers();
   currentBlockKey = blockKey;
@@ -1811,24 +2081,33 @@ function startWarmupWork() {
 }
 
 // Descanso configurable entre Calentamiento 1 y Calentamiento 2
-function startWarmupRest(seconds = null) {
+function startWarmupRest(seconds = null, existingTargetEndTime = null, restoreViewIdx = null, existingLastCountedAt = null) {
   clearTimers();
   const ex = getActiveEx();
   const cfg = getExConfig(ex);
   const dur = (seconds !== null && seconds !== undefined)
     ? Math.max(0, Number(seconds) || 0)
     : (Number(cfg.descansoCalentamiento) || 25);
-  if (dur <= 0) {
+  if (dur <= 0 && !existingTargetEndTime) {
     startWarmupRoutine(2);
     return;
   }
   stage = "WARMUP_REST";
-  warmupRestRemainingSeconds = dur;
-  restTargetEndTime = Date.now() + dur * 1000;
-  lastRestCountedAt = Date.now();
+  if (restoreViewIdx !== null && restoreViewIdx !== undefined) currentExIdx = restoreViewIdx;
+  restTargetEndTime = existingTargetEndTime || (Date.now() + dur * 1000);
+  warmupRestRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+  if (existingTargetEndTime && warmupRestRemainingSeconds <= 0) {
+    restTargetEndTime = 0;
+    lastRestCountedAt = 0;
+    renderAll();
+    return;
+  }
+  lastRestCountedAt = existingLastCountedAt || Date.now();
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
-  playBeep(700, 0.15);
-  speak("Descanso de " + dur + " segundos entre calentamientos.");
+  if (!existingTargetEndTime) {
+    playBeep(700, 0.15);
+    speak("Descanso de " + dur + " segundos entre calentamientos.");
+  }
   renderAll();
 
   timerInterval = setInterval(() => {
@@ -1867,7 +2146,13 @@ function adjustWarmupRestLive(delta) {
     startWarmupRoutine(2);
     return;
   }
+  if (!timerInterval) {
+    playBeep(600, 0.05);
+    startWarmupRest(warmupRestRemainingSeconds, restTargetEndTime, currentExIdx);
+    return;
+  }
   playBeep(600, 0.05);
+  saveSessionState();
   renderStageBox();
   renderSeriesPills();
 }
@@ -1998,6 +2283,7 @@ function finishWorkSet() {
 
 function adjustConfirmedReps(delta) {
   confirmedReps = Math.max(1, confirmedReps + delta);
+  saveSessionState();
   renderStageBox();
   renderSeriesPills();
 }
@@ -2096,13 +2382,13 @@ function confirmSetAndProceed(calibratePace = false) {
 }
 
 // 4. Descanso entre Series (o Descanso Post-Armado)
-function startRestTimer(restType, seconds) {
+function startRestTimer(restType, seconds, existingTargetEndTime = null, restoreViewIdx = null, existingLastCountedAt = null) {
   clearTimers();
-  currentExIdx = activeExIdx;
+  currentExIdx = (restoreViewIdx !== null && restoreViewIdx !== undefined) ? restoreViewIdx : activeExIdx;
   stage = restType; // "REST_SET" o "REST_AFTER_SETUP"
-  restRemainingSeconds = seconds;
-  restTargetEndTime = Date.now() + seconds * 1000;
-  lastRestCountedAt = Date.now();
+  restTargetEndTime = existingTargetEndTime || (Date.now() + seconds * 1000);
+  restRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+  lastRestCountedAt = existingLastCountedAt || Date.now();
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   renderAll();
 
@@ -2153,6 +2439,7 @@ function adjustRestLive(delta) {
     return;
   }
   playBeep(600, 0.05);
+  saveSessionState();
   renderStageBox();
   renderSeriesPills();
 }
@@ -2333,6 +2620,7 @@ function renderAll() {
   if (setupAdviceEl) {
     setupAdviceEl.textContent = getEquipmentSetupAdvice(viewedEx, cfg.peso);
   }
+  saveSessionState();
 }
 
 function renderExerciseConfigButtons() {
@@ -2665,6 +2953,7 @@ function tomarPreEntreno() {
 
   document.getElementById("scoopTimerBox").style.display = "block";
   startScoopCountdown(15 * 60);
+  saveSessionState();
 
   sendToSheets({
     accion: "guardar_suplemento",
@@ -2740,6 +3029,8 @@ function stopScoopTimer() {
 function toggleVitamin(key, label) {
   const el = document.getElementById("vit-" + key);
   const active = el.classList.toggle("active");
+  vitaminsTaken[key] = active;
+  saveSessionState();
   if (active) {
     sendToSheets({
       accion: "guardar_suplemento",
@@ -2851,8 +3142,21 @@ function finishWorkoutSession() {
   lastSetupLoggedSeconds = 0;
   setupStartTime = 0;
   lastSetupCountedSec = 0;
+  totalWorkSec = 0;
+  totalSetupSec = 0;
+  totalRestSec = 0;
+  preWorkoutTaken = false;
+  vitaminsTaken = {};
+  applyVitaminUIState();
+  updateTotalsUI();
   stage = "IDLE";
-  renderAll();
+  clearSessionState();
+  isRestoringSession = true;
+  try {
+    renderAll();
+  } finally {
+    isRestoringSession = false;
+  }
 
   if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.sendData) {
     try { window.Telegram.WebApp.sendData(JSON.stringify(payload)); } catch (e) {}
@@ -2860,9 +3164,9 @@ function finishWorkoutSession() {
 
   const summary =
     `✅ ¡Entrenamiento guardado!\n\n` +
-    `🟢 Fuerza en serie: ${formatMMSS(totalWorkSec)}\n` +
-    `🟠 Armando pesas: ${formatMMSS(totalSetupSec)}\n` +
-    `🔵 Descanso: ${formatMMSS(totalRestSec)}`;
+    `🟢 Fuerza en serie: ${payload.totalSerieStr}\n` +
+    `🟠 Armando pesas: ${payload.totalArmadoStr}\n` +
+    `🔵 Descanso: ${payload.totalDescansoStr}`;
 
   if (window.Telegram && window.Telegram.WebApp && typeof window.Telegram.WebApp.showAlert === "function") {
     try {
