@@ -956,6 +956,17 @@
       </div>
 
       <div class="config-strip">
+        <span>🔥 Descanso entre calentamientos:</span>
+        <div class="seg-group" id="restWarmupGroup">
+          <button class="seg-btn" onclick="updateExConfig('descansoCalentamiento', 15)">15s</button>
+          <button class="seg-btn" onclick="updateExConfig('descansoCalentamiento', 25)">25s</button>
+          <button class="seg-btn" onclick="updateExConfig('descansoCalentamiento', 30)">30s</button>
+          <button class="seg-btn" onclick="updateExConfig('descansoCalentamiento', 45)">45s</button>
+          <button class="seg-btn" onclick="updateExConfig('descansoCalentamiento', 60)">60s</button>
+        </div>
+      </div>
+
+      <div class="config-strip">
         <span>⏱️ Preparación antes de serie:</span>
         <div class="seg-group" id="prepGroup">
           <button class="seg-btn" onclick="updateExConfig('prepSeg', 5)">5s</button>
@@ -1282,6 +1293,10 @@ let warmupCompletedMap = {};
 let isWarmupSet = false;
 let currentWarmupStep = 1; // 1: Activación Articular, 2: Serie de Aproximación
 let warmupRestRemainingSeconds = 0;
+let setupPhaseReason = "change"; // "change" (entre ejercicios) o "warmup" (tras calentamiento)
+let lastRestCountedAt = 0;
+let setupStartTime = 0;
+let lastSetupCountedSec = 0;
 
 let voiceEnabled = true;
 let audioCtx = null;
@@ -1316,6 +1331,7 @@ window.addEventListener("DOMContentLoaded", () => {
   updateMediaVisibilityUI();
   restoreScoopTimerIfActive();
   syncRestTimerIfActive();
+  syncSetupTimerIfActive();
 });
 
 function handleResumeFromBackground() {
@@ -1337,6 +1353,7 @@ function handleResumeFromBackground() {
   }
   restoreScoopTimerIfActive();
   syncRestTimerIfActive();
+  syncSetupTimerIfActive();
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -1465,43 +1482,74 @@ function getExConfig(ex) {
       peso: ex.peso,
       descansoSerie: 60,
       descansoArmado: 30,
+      descansoCalentamiento: 25,
       prepSeg: ex.prepDefault || 5,
       segPorRep: 2.8
     };
+  } else {
+    const wc = Number(savedConfigs[ex.id].descansoCalentamiento);
+    savedConfigs[ex.id].descansoCalentamiento = (wc > 0) ? wc : 25;
   }
   return savedConfigs[ex.id];
 }
 
 function updateExConfig(field, value) {
-  const ex = getCurrentEx();
+  const ex = getViewedEx();
   const cfg = getExConfig(ex);
-  cfg[field] = value;
+  const prevValue = Number(cfg[field]) || 0;
+  const numericVal = Number(value);
+  const normalizedVal = (field === "peso" || Number.isNaN(numericVal)) ? value : numericVal;
+  cfg[field] = normalizedVal;
   localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs));
   renderExerciseConfigButtons();
 
-  // Si estamos actualmente descansando y el usuario cambia el tiempo con los botones inferiores
-  if (field === "descansoSerie" && stage === "REST_SET") {
-    restTargetEndTime = Date.now() + value * 1000;
-    localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
-    restRemainingSeconds = value;
-    renderStageBox();
-  } else if (field === "descansoArmado" && stage === "REST_AFTER_SETUP") {
-    restTargetEndTime = Date.now() + value * 1000;
-    localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
-    restRemainingSeconds = value;
-    renderStageBox();
+  // Solo aplicar efectos en vivo si estamos viendo el ejercicio activo
+  const isViewingActive = (currentExIdx === activeExIdx);
+  if (isViewingActive) {
+    if (field === "descansoSerie" && stage === "REST_SET") {
+      restTargetEndTime = Date.now() + normalizedVal * 1000;
+      localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+      restRemainingSeconds = normalizedVal;
+      lastRestCountedAt = Date.now();
+      renderStageBox();
+    } else if (field === "descansoArmado" && stage === "REST_AFTER_SETUP") {
+      restTargetEndTime = Date.now() + normalizedVal * 1000;
+      localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+      restRemainingSeconds = normalizedVal;
+      lastRestCountedAt = Date.now();
+      renderStageBox();
+    } else if (field === "descansoCalentamiento" && stage === "WARMUP_REST") {
+      const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
+      const deltaMs = (normalizedVal - (prevValue || 25)) * 1000;
+      restTargetEndTime = Math.max(Date.now(), baseTarget + deltaMs);
+      localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+      warmupRestRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+      if (warmupRestRemainingSeconds <= 0) {
+        clearTimers();
+        startWarmupRoutine(2);
+        return;
+      }
+      renderStageBox();
+    } else if (field === "descansoArmado" && stage === "SETUP_WEIGHTS") {
+      renderStageBox();
+    } else if (field === "descansoCalentamiento" && stage === "IDLE") {
+      renderStageBox();
+    }
   }
 
-  sendToSheets({
-    accion: "guardar_config",
-    idEjercicio: ex.id,
-    nombre: ex.nombre,
-    peso: cfg.peso,
-    descansoSerie: cfg.descansoSerie,
-    descansoArmado: cfg.descansoArmado,
-    prepSeg: cfg.prepSeg,
-    segPorRep: cfg.segPorRep
-  });
+  // descansoCalentamiento se mantiene local (Config_Rutina no tiene esa columna)
+  if (field !== "descansoCalentamiento") {
+    sendToSheets({
+      accion: "guardar_config",
+      idEjercicio: ex.id,
+      nombre: ex.nombre,
+      peso: cfg.peso,
+      descansoSerie: cfg.descansoSerie,
+      descansoArmado: cfg.descansoArmado,
+      prepSeg: cfg.prepSeg,
+      segPorRep: cfg.segPorRep
+    });
+  }
 }
 
 function adjustPace(delta) {
@@ -1566,6 +1614,11 @@ function selectBlock(blockKey) {
   warmupCompletedMap = {};
   isWarmupSet = false;
   currentWarmupStep = 1;
+  warmupRestRemainingSeconds = 0;
+  setupPhaseReason = "change";
+  lastSetupLoggedSeconds = 0;
+  setupStartTime = 0;
+  lastSetupCountedSec = 0;
   const firstProg = getExProgress(getActiveEx());
   currentSet = firstProg.currentSet;
   currentPartIdx = firstProg.currentPartIdx;
@@ -1623,6 +1676,11 @@ function switchToViewedExercise() {
   currentSet = prog.currentSet;
   currentPartIdx = prog.currentPartIdx;
   pendingPartReps = [];
+  lastSetupLoggedSeconds = 0;
+  warmupRestRemainingSeconds = 0;
+  setupPhaseReason = "change";
+  setupStartTime = 0;
+  lastSetupCountedSec = 0;
   stage = "IDLE";
   renderAll();
 }
@@ -1636,6 +1694,7 @@ function clearTimers() {
   timerInterval = null;
   repTimeout = null;
   restTargetEndTime = 0;
+  lastRestCountedAt = 0;
   localStorage.removeItem("gym_rest_target_time");
   if ("speechSynthesis" in window) {
     try { window.speechSynthesis.cancel(); } catch (e) {}
@@ -1653,10 +1712,10 @@ function exerciseNeedsWarmup(ex) {
 function skipWarmupFromIdle() {
   clearTimers();
   const ex = getActiveEx();
+  const cfg = getExConfig(ex);
   warmupCompletedMap[ex.id] = true;
   isWarmupSet = false;
-  speak("Directo a serie uno con " + ex.peso);
-  startPrepCountdown();
+  startPrepCountdown(0, "Directo a serie uno con " + cfg.peso);
 }
 
 function cancelPrep() {
@@ -1751,27 +1810,42 @@ function startWarmupWork() {
   scheduleWarmupRep();
 }
 
-// Descanso breve de 25s entre Calentamiento 1 y Calentamiento 2
-function startWarmupRest(seconds = 25) {
+// Descanso configurable entre Calentamiento 1 y Calentamiento 2
+function startWarmupRest(seconds = null) {
   clearTimers();
+  const ex = getActiveEx();
+  const cfg = getExConfig(ex);
+  const dur = (seconds !== null && seconds !== undefined)
+    ? Math.max(0, Number(seconds) || 0)
+    : (Number(cfg.descansoCalentamiento) || 25);
+  if (dur <= 0) {
+    startWarmupRoutine(2);
+    return;
+  }
   stage = "WARMUP_REST";
-  warmupRestRemainingSeconds = seconds;
-  restTargetEndTime = Date.now() + seconds * 1000;
+  warmupRestRemainingSeconds = dur;
+  restTargetEndTime = Date.now() + dur * 1000;
+  lastRestCountedAt = Date.now();
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   playBeep(700, 0.15);
-  speak("Descanso breve entre calentamientos.");
+  speak("Descanso de " + dur + " segundos entre calentamientos.");
   renderAll();
 
   timerInterval = setInterval(() => {
     const now = Date.now();
+    const prevRemaining = warmupRestRemainingSeconds;
     const remaining = Math.max(0, Math.ceil((restTargetEndTime - now) / 1000));
     warmupRestRemainingSeconds = remaining;
-    totalRestSec++;
-    updateTotalsUI();
+    const elapsedSec = Math.floor((now - lastRestCountedAt) / 1000);
+    if (elapsedSec > 0) {
+      totalRestSec += elapsedSec;
+      lastRestCountedAt += elapsedSec * 1000;
+      updateTotalsUI();
+    }
 
-    if (warmupRestRemainingSeconds <= 3 && warmupRestRemainingSeconds > 0) {
+    if (remaining !== prevRemaining && remaining <= 3 && remaining > 0) {
       playBeep(520, 0.1);
-      speak(getRepNumberWord(warmupRestRemainingSeconds));
+      speak(getRepNumberWord(remaining));
     }
     renderStageBox();
 
@@ -1779,14 +1853,20 @@ function startWarmupRest(seconds = 25) {
       clearTimers();
       startWarmupRoutine(2);
     }
-  }, 1000);
+  }, 500);
 }
 
 function adjustWarmupRestLive(delta) {
   if (stage !== "WARMUP_REST") return;
-  restTargetEndTime += delta * 1000;
+  const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
+  restTargetEndTime = Math.max(Date.now(), baseTarget + delta * 1000);
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   warmupRestRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+  if (warmupRestRemainingSeconds <= 0) {
+    clearTimers();
+    startWarmupRoutine(2);
+    return;
+  }
   playBeep(600, 0.05);
   renderStageBox();
   renderSeriesPills();
@@ -1798,21 +1878,20 @@ function finishWarmupSet() {
   warmupCompletedMap[ex.id] = true;
   isWarmupSet = false;
   currentWarmupStep = 1;
-  speak("Calentamiento listo. Prepara tus " + ex.peso + " para la primera serie.");
-  startRestTimer("REST_AFTER_SETUP", 45);
+  startWeightSetupPhase("warmup");
 }
 
 function cancelWarmupAndGoToWork() {
   clearTimers();
   const ex = getActiveEx();
+  const cfg = getExConfig(ex);
   warmupCompletedMap[ex.id] = true;
   isWarmupSet = false;
   currentWarmupStep = 1;
-  speak("Listo, iniciando serie uno con " + ex.peso);
-  startPrepCountdown();
+  startPrepCountdown(0, "Listo, iniciando serie uno con " + cfg.peso);
 }
 
-function startPrepCountdown(extraSeconds = 0) {
+function startPrepCountdown(extraSeconds = 0, introSpeech = null) {
   initAudio();
   clearTimers();
   currentExIdx = activeExIdx;
@@ -1821,7 +1900,7 @@ function startPrepCountdown(extraSeconds = 0) {
   stage = "PREP";
   prepRemainingSeconds = (extraSeconds > 0) ? extraSeconds : cfg.prepSeg;
 
-  speak("En posición, " + prepRemainingSeconds + " segundos");
+  speak(introSpeech || ("En posición, " + prepRemainingSeconds + " segundos"));
   renderAll();
 
   timerInterval = setInterval(() => {
@@ -2023,17 +2102,23 @@ function startRestTimer(restType, seconds) {
   stage = restType; // "REST_SET" o "REST_AFTER_SETUP"
   restRemainingSeconds = seconds;
   restTargetEndTime = Date.now() + seconds * 1000;
+  lastRestCountedAt = Date.now();
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   renderAll();
 
   timerInterval = setInterval(() => {
     const now = Date.now();
+    const prevRemaining = restRemainingSeconds;
     const remaining = Math.max(0, Math.ceil((restTargetEndTime - now) / 1000));
     restRemainingSeconds = remaining;
-    totalRestSec++;
-    updateTotalsUI();
+    const elapsedSec = Math.floor((now - lastRestCountedAt) / 1000);
+    if (elapsedSec > 0) {
+      totalRestSec += elapsedSec;
+      lastRestCountedAt += elapsedSec * 1000;
+      updateTotalsUI();
+    }
 
-    if (restRemainingSeconds <= 3 && restRemainingSeconds > 0) {
+    if (remaining !== prevRemaining && remaining <= 3 && remaining > 0) {
       playBeep(500, 0.12);
     }
     renderStageBox();
@@ -2054,12 +2139,19 @@ function adjustRestLive(delta) {
     adjustWarmupRestLive(delta);
     return;
   }
-  if (!restTargetEndTime) {
-    restTargetEndTime = Date.now() + restRemainingSeconds * 1000;
-  }
-  restTargetEndTime += delta * 1000;
+  const baseTarget = restTargetEndTime || (Date.now() + restRemainingSeconds * 1000);
+  restTargetEndTime = Math.max(Date.now(), baseTarget + delta * 1000);
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   restRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+  if (restRemainingSeconds <= 0 && (stage === "REST_SET" || stage === "REST_AFTER_SETUP")) {
+    clearTimers();
+    playBeep(920, 0.35, "square");
+    speak("¡Tiempo! Listo para la serie " + currentSet);
+    stage = "IDLE";
+    currentExIdx = activeExIdx;
+    renderAll();
+    return;
+  }
   playBeep(600, 0.05);
   renderStageBox();
   renderSeriesPills();
@@ -2071,6 +2163,15 @@ function syncRestTimerIfActive() {
     if (!target) return;
     restTargetEndTime = target;
     const now = Date.now();
+    if (lastRestCountedAt > 0) {
+      const countedUntil = Math.min(now, target);
+      const elapsedSec = Math.max(0, Math.floor((countedUntil - lastRestCountedAt) / 1000));
+      if (elapsedSec > 0) {
+        totalRestSec += elapsedSec;
+        lastRestCountedAt += elapsedSec * 1000;
+        updateTotalsUI();
+      }
+    }
     const remaining = Math.max(0, Math.ceil((target - now) / 1000));
     warmupRestRemainingSeconds = remaining;
     if (remaining <= 0) {
@@ -2086,6 +2187,15 @@ function syncRestTimerIfActive() {
     if (!target) return;
     restTargetEndTime = target;
     const now = Date.now();
+    if (lastRestCountedAt > 0) {
+      const countedUntil = Math.min(now, target);
+      const elapsedSec = Math.max(0, Math.floor((countedUntil - lastRestCountedAt) / 1000));
+      if (elapsedSec > 0) {
+        totalRestSec += elapsedSec;
+        lastRestCountedAt += elapsedSec * 1000;
+        updateTotalsUI();
+      }
+    }
     const remaining = Math.max(0, Math.ceil((target - now) / 1000));
     restRemainingSeconds = remaining;
     if (remaining <= 0) {
@@ -2101,27 +2211,47 @@ function syncRestTimerIfActive() {
   }
 }
 
-// 5. Fase de Armado / Cambio de Discos entre Ejercicio y Ejercicio
-function startWeightSetupPhase() {
+function syncSetupTimerIfActive() {
+  if (stage !== "SETUP_WEIGHTS" || !setupStartTime) return;
+  const elapsed = Math.max(0, Math.floor((Date.now() - setupStartTime) / 1000));
+  if (elapsed > lastSetupCountedSec) {
+    totalSetupSec += (elapsed - lastSetupCountedSec);
+    lastSetupCountedSec = elapsed;
+    currentSetupSeconds = elapsed;
+    updateTotalsUI();
+  }
+  renderStageBox();
+}
+
+// 5. Fase de Armado / Cambio de Discos (entre ejercicios o post-calentamiento)
+function startWeightSetupPhase(reason = "change") {
   clearTimers();
   currentExIdx = activeExIdx;
+  setupPhaseReason = reason;
   stage = "SETUP_WEIGHTS";
   currentSetupSeconds = 0;
+  setupStartTime = Date.now();
+  lastSetupCountedSec = 0;
   const nextEx = getActiveEx();
-  speak("Cambio de ejercicio. Armar " + nextEx.peso);
+  const cfg = getExConfig(nextEx);
+  if (reason === "warmup") {
+    speak("Calentamiento listo. Descansa y arma " + cfg.peso + " si lo necesitas.");
+  } else {
+    speak("Cambio de ejercicio. Armar " + cfg.peso);
+  }
   renderAll();
 
   timerInterval = setInterval(() => {
-    currentSetupSeconds++;
-    totalSetupSec++;
-    updateTotalsUI();
-    renderStageBox();
+    syncSetupTimerIfActive();
   }, 1000);
 }
 
 // Al terminar de armar las pesas -> Entra el Descanso entre Ejercicio y Ejercicio
 function finishWeightSetup(skipRest = false) {
+  syncSetupTimerIfActive();
   clearTimers();
+  setupStartTime = 0;
+  lastSetupCountedSec = 0;
   currentExIdx = activeExIdx;
   lastSetupLoggedSeconds = currentSetupSeconds;
   const ex = getActiveEx();
@@ -2215,6 +2345,12 @@ function renderExerciseConfigButtons() {
   Array.from(document.getElementById("restSetupGroup").children).forEach(btn => {
     btn.classList.toggle("active", btn.innerText === cfg.descansoArmado + "s");
   });
+  const restWarmupGroup = document.getElementById("restWarmupGroup");
+  if (restWarmupGroup) {
+    Array.from(restWarmupGroup.children).forEach(btn => {
+      btn.classList.toggle("active", btn.innerText === cfg.descansoCalentamiento + "s");
+    });
+  }
   Array.from(document.getElementById("prepGroup").children).forEach(btn => {
     btn.classList.toggle("active", btn.innerText === cfg.prepSeg + "s");
   });
@@ -2305,8 +2441,13 @@ function renderStageBox() {
         `• <b>1/2: Activación y Movilidad</b> (10 reps suaves)<br>` +
         `• <b>2/2: Aproximación Técnica</b> (10 reps con Barra 10 kg)`;
       giant.innerText = `2 Series`;
-      secTimer.innerText = `Barra con 5 kg por lado para preparar articulaciones sin fatiga`;
+      secTimer.innerText = `Descanso entre calentamientos: ${cfg.descansoCalentamiento}s (elige abajo)`;
       controls.innerHTML = `
+        <div class="seg-group" style="justify-content:center; margin-bottom:10px; flex-wrap:wrap;">
+          ${[15, 25, 30, 45, 60].map(sec =>
+            `<button class="seg-btn${cfg.descansoCalentamiento === sec ? " active" : ""}" onclick="updateExConfig('descansoCalentamiento', ${sec})">${sec}s</button>`
+          ).join("")}
+        </div>
         <button class="btn-giant btn-yellow" style="margin-bottom:8px;" onclick="startWarmupRoutine(1)">
           🔥 INICIAR LOS 2 CALENTAMIENTOS (Barra 10 kg)
         </button>
@@ -2365,7 +2506,7 @@ function renderStageBox() {
     if (currentWarmupStep === 1) {
       controls.innerHTML = `
         <button class="btn-giant btn-yellow" style="margin-bottom:8px;" onclick="startWarmupRest()">
-          ➡️ PASAR AL CALENTAMIENTO 2 (Aproximación)
+          ➡️ PASAR AL CALENTAMIENTO 2 (Descanso ${cfg.descansoCalentamiento}s)
         </button>
         <button class="btn-quick" style="width:100%; margin-bottom:6px;" onclick="cancelWarmupAndGoToWork()">
           ⏩ Ir directo a Serie 1 (${cfg.peso})
@@ -2377,7 +2518,7 @@ function renderStageBox() {
     } else {
       controls.innerHTML = `
         <button class="btn-giant btn-green" style="margin-bottom:8px;" onclick="finishWarmupSet()">
-          ✅ TERMINÉ CALENTAMIENTO ➔ ARMAR PESAS (45s)
+          ✅ TERMINÉ CALENTAMIENTO ➔ DESCANSAR / ARMAR
         </button>
         <button class="btn-quick" style="width:100%; margin-bottom:6px;" onclick="cancelWarmupAndGoToWork()">
           ⚡ Ir directo a Serie 1 (${cfg.peso})
@@ -2393,8 +2534,13 @@ function renderStageBox() {
     banner.innerText = `⏱️ DESCANSO ENTRE CALENTAMIENTOS (1 DE 2 LISTO)`;
     sub.innerText = "Siguiente: Calentamiento 2 de 2 (Aproximación con Barra 10 kg)";
     giant.innerText = formatMMSS(warmupRestRemainingSeconds);
-    secTimer.innerText = "Recupérate brevemente antes del segundo calentamiento";
+    secTimer.innerText = `Configurado: ${cfg.descansoCalentamiento}s (puedes cambiarlo ahora)`;
     controls.innerHTML = `
+      <div class="seg-group" style="justify-content:center; margin-bottom:8px; flex-wrap:wrap;">
+        ${[15, 25, 30, 45, 60].map(sec =>
+          `<button class="seg-btn${cfg.descansoCalentamiento === sec ? " active" : ""}" onclick="updateExConfig('descansoCalentamiento', ${sec})">${sec}s</button>`
+        ).join("")}
+      </div>
       <div class="quick-row" style="margin-bottom:10px;">
         <button class="btn-quick" onclick="adjustRestLive(-10)">-10s</button>
         <button class="btn-quick" onclick="adjustRestLive(15)">+15s</button>
@@ -2482,16 +2628,26 @@ function renderStageBox() {
   }
   else if (stage === "SETUP_WEIGHTS") {
     box.classList.add("stage-setup");
-    banner.innerText = `🔧 CAMBIO DE EJERCICIO: ARMAR PESAS`;
-    sub.innerText = `Prepara: ${ex.peso} para ${ex.nombre}`;
+    const isFromWarmup = setupPhaseReason === "warmup";
+    banner.innerText = isFromWarmup
+      ? `🔧 POST-CALENTAMIENTO: DESCANSAR / ARMAR`
+      : `🔧 CAMBIO DE EJERCICIO: ARMAR PESAS`;
+    sub.innerText = isFromWarmup
+      ? `Descansa y arma ${cfg.peso} si lo necesitas antes de la Serie 1`
+      : `Prepara: ${cfg.peso} para ${ex.nombre}`;
     giant.innerText = formatMMSS(currentSetupSeconds);
-    secTimer.innerText = `Al terminar de armar tendrás ${cfg.descansoArmado}s de descanso`;
+    secTimer.innerText = `Sin prisa: al estar listo puedes descansar ${cfg.descansoArmado}s o empezar directo`;
     controls.innerHTML = `
+      <div class="seg-group" style="justify-content:center; margin-bottom:10px; flex-wrap:wrap;">
+        ${[15, 30, 45, 60, 90].map(sec =>
+          `<button class="seg-btn${cfg.descansoArmado === sec ? " active" : ""}" onclick="updateExConfig('descansoArmado', ${sec})">${sec}s</button>`
+        ).join("")}
+      </div>
       <button class="btn-giant btn-orange" onclick="finishWeightSetup(false)">
-        ✅ PESAS LISTAS ➔ INICIAR DESCANSO (${cfg.descansoArmado}s)
+        ✅ ${isFromWarmup ? "LISTO" : "PESAS LISTAS"} ➔ DESCANSAR (${cfg.descansoArmado}s)
       </button>
-      <button class="btn-quick" style="width:100%;" onclick="finishWeightSetup(true)">
-        ⚡ Ya estaban listas (Ir directo al ejercicio)
+      <button class="btn-quick" style="width:100%; margin-top:6px;" onclick="finishWeightSetup(true)">
+        ⚡ ${isFromWarmup ? "Ya descansé y armé (Ir a Serie 1)" : "Ya estaban listas (Ir directo al ejercicio)"}
       </button>
     `;
   }
@@ -2636,7 +2792,9 @@ function syncConfigsFromSheets() {
     .then(data => {
       clearTimeout(timeoutId);
       if (data && data.configs) {
-        savedConfigs = { ...savedConfigs, ...data.configs };
+        Object.keys(data.configs).forEach(id => {
+          savedConfigs[id] = { ...(savedConfigs[id] || {}), ...data.configs[id] };
+        });
         localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs));
         if (badge) {
           const count = Object.keys(data.configs).length;
@@ -2688,6 +2846,11 @@ function finishWorkoutSession() {
   warmupCompletedMap = {};
   isWarmupSet = false;
   currentWarmupStep = 1;
+  warmupRestRemainingSeconds = 0;
+  setupPhaseReason = "change";
+  lastSetupLoggedSeconds = 0;
+  setupStartTime = 0;
+  lastSetupCountedSec = 0;
   stage = "IDLE";
   renderAll();
 
@@ -2856,7 +3019,7 @@ Responde de forma concisa, motivadora, empática y práctica en español. Si el 
       `Antes de tus series de 20 kg y 24 kg, la app te guía en <b>2 series obligatorias de calentamiento</b>:<br>` +
       `1️⃣ <b>Calentamiento 1/2 (Activación y Movilidad):</b> 10 repeticiones fluidas con la barra ligera de 10 kg para bombear líquido sinovial y calentar tendones.<br>` +
       `2️⃣ <b>Calentamiento 2/2 (Aproximación Neuromuscular):</b> 10 repeticiones con la barra de 10 kg afianzando el rango completo de movimiento y técnica.<br><br>` +
-      `⏱️ Tienes un descanso breve de 25 segundos entre ambos calentamientos, y al culminar, 45 segundos para colocar tus discos pesados para la Serie 1.` };
+      `⏱️ El descanso entre calentamientos y el descanso posterior para armar tus pesas son configurables en cada ejercicio desde la app.` };
   }
 
   // 1. Dolor en hombro / deltoides / manguito
