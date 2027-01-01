@@ -983,6 +983,22 @@
           <button class="seg-btn" onclick="adjustPace(0.2)">➕ Más lento</button>
         </div>
       </div>
+
+      <!-- Configuración para ejercicios de 2 o 3 partes (superseries / unilaterales) -->
+      <div id="multiPartConfigSection" style="display:none; margin-top:8px; padding-top:8px; border-top:1px dashed var(--card-border);">
+        <div class="config-strip">
+          <span>🔀 Descanso entre partes:</span>
+          <div class="seg-group" id="restPartGroup">
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 5)">5s</button>
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 8)">8s</button>
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 15)">15s</button>
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 30)">30s</button>
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 45)">45s</button>
+            <button class="seg-btn" onclick="updateExConfig('descansoParte', 60)">60s</button>
+          </div>
+        </div>
+        <div id="partDurationsContainer"></div>
+      </div>
     </div>
   </main>
 
@@ -1076,7 +1092,7 @@ const COMPLETED_SETS_STORAGE_KEY = "gym_completed_sets_v2";
 const SESSION_STORAGE_KEY = "gym_active_session_v1";
 const VALID_SESSION_STAGES = new Set([
   "IDLE", "PREP", "WORK", "CONFIRM_REPS",
-  "REST_SET", "SETUP_WEIGHTS", "REST_AFTER_SETUP",
+  "REST_SET", "REST_PART", "SETUP_WEIGHTS", "REST_AFTER_SETUP",
   "WARMUP_PREP", "WARMUP_WORK", "WARMUP_REST"
 ]);
 let isRestoringSession = false;
@@ -1315,23 +1331,28 @@ function restoreSessionIfExists() {
     const savedLastCount = Number.isFinite(Number(saved.lastRestCountedAt)) ? Math.max(0, Number(saved.lastRestCountedAt)) : 0;
     const now = Date.now();
 
-    if ((savedStage === "REST_SET" || savedStage === "REST_AFTER_SETUP") && savedTarget > 0) {
-      let resumedCountAt = now;
-      if (savedLastCount > 0) {
-        const countedUntil = Math.min(now, savedTarget);
-        const elapsed = Math.max(0, Math.floor((countedUntil - savedLastCount) / 1000));
-        totalRestSec += elapsed;
-        resumedCountAt = savedLastCount + elapsed * 1000;
-        updateTotalsUI();
+    if ((savedStage === "REST_SET" || savedStage === "REST_PART" || savedStage === "REST_AFTER_SETUP") && savedTarget > 0) {
+      if (savedStage === "REST_PART" && getTotalPartsForCurrentSet(activeEx, currentSet) <= 1) {
+        stage = "IDLE";
+        currentExIdx = activeExIdx;
+      } else {
+        let resumedCountAt = now;
+        if (savedLastCount > 0) {
+          const countedUntil = Math.min(now, savedTarget);
+          const elapsed = Math.max(0, Math.floor((countedUntil - savedLastCount) / 1000));
+          totalRestSec += elapsed;
+          resumedCountAt = savedLastCount + elapsed * 1000;
+          updateTotalsUI();
+        }
+        const remaining = Math.max(0, Math.ceil((savedTarget - now) / 1000));
+        if (remaining > 0) {
+          isRestoringSession = false;
+          startRestTimer(savedStage, remaining, savedTarget, currentExIdx, resumedCountAt);
+          return true;
+        }
+        stage = "IDLE";
+        currentExIdx = activeExIdx;
       }
-      const remaining = Math.max(0, Math.ceil((savedTarget - now) / 1000));
-      if (remaining > 0) {
-        isRestoringSession = false;
-        startRestTimer(savedStage, remaining, savedTarget, currentExIdx, resumedCountAt);
-        return true;
-      }
-      stage = "IDLE";
-      currentExIdx = activeExIdx;
     } else if (savedStage === "WARMUP_REST") {
       let resumedCountAt = now;
       if (savedTarget > 0 && savedLastCount > 0) {
@@ -1418,7 +1439,7 @@ function renderSeriesPills() {
     ? exerciseCompletedSets[ex.id]
     : [];
   const totalParts = getTotalPartsForCurrentSet(ex, prog.currentSet);
-  const isActiveSetStage = (stage === "PREP" || stage === "WORK" || stage === "CONFIRM_REPS");
+  const isActiveSetStage = (stage === "PREP" || stage === "WORK" || stage === "CONFIRM_REPS" || stage === "REST_PART");
 
   const cols = Math.max(1, Math.min(ex.series || 4, 4));
   container.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
@@ -1521,6 +1542,7 @@ let setupPhaseReason = "change"; // "change" (entre ejercicios) o "warmup" (tras
 let lastRestCountedAt = 0;
 let setupStartTime = 0;
 let lastSetupCountedSec = 0;
+let currentEffectiveSecPerRep = 0;
 
 let voiceEnabled = true;
 let audioCtx = null;
@@ -1737,14 +1759,64 @@ function getExConfig(ex) {
       descansoSerie: 60,
       descansoArmado: 30,
       descansoCalentamiento: 25,
+      descansoParte: 8,
       prepSeg: ex.prepDefault || 5,
       segPorRep: 2.8
     };
   } else {
     const wc = Number(savedConfigs[ex.id].descansoCalentamiento);
-    savedConfigs[ex.id].descansoCalentamiento = (wc > 0) ? wc : 25;
+    savedConfigs[ex.id].descansoCalentamiento = (Number.isFinite(wc) && wc > 0) ? wc : 25;
+    const pc = Number(savedConfigs[ex.id].descansoParte);
+    savedConfigs[ex.id].descansoParte = (Number.isFinite(pc) && pc > 0) ? pc : 8;
   }
   return savedConfigs[ex.id];
+}
+
+function getPartDurationSec(ex, cfg, partIdx) {
+  if (cfg && Array.isArray(cfg.duracionPartes)) {
+    const custom = Number(cfg.duracionPartes[partIdx]);
+    if (Number.isFinite(custom) && custom > 0) {
+      return Math.max(10, Math.min(180, Math.round(custom)));
+    }
+  }
+  const targetReps = getTargetRepsForCurrentPart(ex, partIdx);
+  const pace = (cfg && Number.isFinite(Number(cfg.segPorRep)) && Number(cfg.segPorRep) > 0)
+    ? Number(cfg.segPorRep)
+    : 2.8;
+  return Math.max(10, Math.round(targetReps * pace));
+}
+
+function adjustPartDuration(partIdx, delta) {
+  const ex = getViewedEx();
+  if (!ex || !Array.isArray(ex.partes) || partIdx < 0 || partIdx >= ex.partes.length) return;
+  const cfg = getExConfig(ex);
+  if (!Array.isArray(cfg.duracionPartes)) {
+    cfg.duracionPartes = Array(ex.partes.length).fill(null);
+  }
+  const current = getPartDurationSec(ex, cfg, partIdx);
+  cfg.duracionPartes[partIdx] = Math.max(10, Math.min(180, current + delta));
+  localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs));
+  renderExerciseConfigButtons();
+  if (currentExIdx === activeExIdx && (stage === "IDLE" || stage === "REST_PART")) {
+    renderStageBox();
+  }
+}
+
+function resetPartDuration(partIdx) {
+  const ex = getViewedEx();
+  if (!ex || !Array.isArray(ex.partes) || partIdx < 0 || partIdx >= ex.partes.length) return;
+  const cfg = getExConfig(ex);
+  if (Array.isArray(cfg.duracionPartes)) {
+    cfg.duracionPartes[partIdx] = null;
+    if (cfg.duracionPartes.every(v => v === null || v === undefined)) {
+      delete cfg.duracionPartes;
+    }
+    localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs));
+  }
+  renderExerciseConfigButtons();
+  if (currentExIdx === activeExIdx && (stage === "IDLE" || stage === "REST_PART")) {
+    renderStageBox();
+  }
 }
 
 function updateExConfig(field, value) {
@@ -1774,6 +1846,18 @@ function updateExConfig(field, value) {
       lastRestCountedAt = Date.now();
       saveSessionState();
       renderStageBox();
+    } else if (field === "descansoParte" && stage === "REST_PART") {
+      const baseTarget = restTargetEndTime || (Date.now() + restRemainingSeconds * 1000);
+      const deltaMs = (normalizedVal - (prevValue || 8)) * 1000;
+      restTargetEndTime = Math.max(Date.now(), baseTarget + deltaMs);
+      localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+      restRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+      if (restRemainingSeconds <= 0) {
+        finishRestPhase();
+        return;
+      }
+      saveSessionState();
+      renderStageBox();
     } else if (field === "descansoCalentamiento" && stage === "WARMUP_REST") {
       const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
       const deltaMs = (normalizedVal - (prevValue || 25)) * 1000;
@@ -1800,8 +1884,8 @@ function updateExConfig(field, value) {
     }
   }
 
-  // descansoCalentamiento se mantiene local (Config_Rutina no tiene esa columna)
-  if (field !== "descansoCalentamiento") {
+  // descansoCalentamiento y descansoParte se mantienen locales (Config_Rutina no tiene esas columnas)
+  if (field !== "descansoCalentamiento" && field !== "descansoParte") {
     sendToSheets({
       accion: "guardar_config",
       idEjercicio: ex.id,
@@ -1816,10 +1900,10 @@ function updateExConfig(field, value) {
 }
 
 function adjustPace(delta) {
-  const ex = getCurrentEx();
+  const ex = getViewedEx();
   const cfg = getExConfig(ex);
-  cfg.segPorRep = Math.max(1.2, Math.min(6.0, Number((cfg.segPorRep + delta).toFixed(1))));
-  updateExConfig("segPorRep", cfg.segPorRep);
+  const newPace = Math.max(1.2, Math.min(6.0, Number((cfg.segPorRep + delta).toFixed(1))));
+  updateExConfig("segPorRep", newPace);
 }
 
 // ============================================================================
@@ -2224,7 +2308,11 @@ function startActiveWorkSet() {
   const cfg = getExConfig(ex);
   const targetReps = getTargetRepsForCurrentPart(ex, currentPartIdx);
   const fatigueMultiplier = FATIGUE_FACTORS[Math.min(currentSet - 1, FATIGUE_FACTORS.length - 1)];
-  const effectiveSecPerRep = Number((cfg.segPorRep * fatigueMultiplier).toFixed(2));
+  const hasCustomPartDur = Array.isArray(cfg.duracionPartes) && Number.isFinite(Number(cfg.duracionPartes[currentPartIdx])) && Number(cfg.duracionPartes[currentPartIdx]) > 0;
+  const effectiveSecPerRep = hasCustomPartDur
+    ? Number((getPartDurationSec(ex, cfg, currentPartIdx) / Math.max(1, targetReps)).toFixed(2))
+    : Number((cfg.segPorRep * fatigueMultiplier).toFixed(2));
+  currentEffectiveSecPerRep = effectiveSecPerRep;
 
   playBeep(880, 0.25, "triangle");
   speak("¡Va!");
@@ -2324,13 +2412,15 @@ function confirmSetAndProceed(calibratePace = false) {
   if (currentPartIdx === 0) pendingPartReps = [];
   pendingPartReps.push(Number(confirmedReps) || 0);
 
-  // ¿Falta el otro brazo/pierna o la segunda parte de la superserie?
+  // ¿Falta el otro brazo/pierna o la siguiente parte de la superserie?
   if (currentPartIdx + 1 < totalParts) {
     currentPartIdx++;
     saveExProgress(ex, currentSet, currentPartIdx);
     currentExIdx = activeExIdx;
-    // Pequeña preparación de cambio de mano/ejercicio sin meter descanso largo
-    startPrepCountdown(8);
+    const partRest = Number(cfg.descansoParte) || 8;
+    const nextPartName = ex.partes ? ex.partes[currentPartIdx] : "siguiente parte";
+    speak("Siguiente: " + nextPartName + ". Descanso de " + partRest + " segundos.");
+    startRestTimer("REST_PART", partRest);
     return;
   }
 
@@ -2381,6 +2471,20 @@ function confirmSetAndProceed(calibratePace = false) {
   }
 }
 
+function finishRestPhase() {
+  const endedStage = stage;
+  const ex = getActiveEx();
+  const nextPartLabel = (ex && ex.partes && ex.partes[currentPartIdx]) ? ex.partes[currentPartIdx] : "siguiente parte";
+  clearTimers();
+  playBeep(920, 0.35, "square");
+  speak(endedStage === "REST_PART"
+    ? "¡Tiempo! Siguiente: " + nextPartLabel
+    : "¡Tiempo! Listo para la serie " + currentSet);
+  stage = "IDLE";
+  currentExIdx = activeExIdx;
+  renderAll();
+}
+
 // 4. Descanso entre Series (o Descanso Post-Armado)
 function startRestTimer(restType, seconds, existingTargetEndTime = null, restoreViewIdx = null, existingLastCountedAt = null) {
   clearTimers();
@@ -2410,12 +2514,7 @@ function startRestTimer(restType, seconds, existingTargetEndTime = null, restore
     renderStageBox();
 
     if (restRemainingSeconds <= 0) {
-      clearTimers();
-      playBeep(920, 0.35, "square");
-      speak("¡Tiempo! Listo para la serie " + currentSet);
-      stage = "IDLE";
-      currentExIdx = activeExIdx;
-      renderAll();
+      finishRestPhase();
     }
   }, 500);
 }
@@ -2429,13 +2528,8 @@ function adjustRestLive(delta) {
   restTargetEndTime = Math.max(Date.now(), baseTarget + delta * 1000);
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
   restRemainingSeconds = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
-  if (restRemainingSeconds <= 0 && (stage === "REST_SET" || stage === "REST_AFTER_SETUP")) {
-    clearTimers();
-    playBeep(920, 0.35, "square");
-    speak("¡Tiempo! Listo para la serie " + currentSet);
-    stage = "IDLE";
-    currentExIdx = activeExIdx;
-    renderAll();
+  if (restRemainingSeconds <= 0 && (stage === "REST_SET" || stage === "REST_PART" || stage === "REST_AFTER_SETUP")) {
+    finishRestPhase();
     return;
   }
   playBeep(600, 0.05);
@@ -2469,7 +2563,7 @@ function syncRestTimerIfActive() {
     }
     return;
   }
-  if (stage === "REST_SET" || stage === "REST_AFTER_SETUP") {
+  if (stage === "REST_SET" || stage === "REST_PART" || stage === "REST_AFTER_SETUP") {
     const target = Number(localStorage.getItem("gym_rest_target_time") || 0);
     if (!target) return;
     restTargetEndTime = target;
@@ -2486,12 +2580,7 @@ function syncRestTimerIfActive() {
     const remaining = Math.max(0, Math.ceil((target - now) / 1000));
     restRemainingSeconds = remaining;
     if (remaining <= 0) {
-      clearTimers();
-      playBeep(920, 0.35, "square");
-      speak("¡Tiempo! Listo para la serie " + currentSet);
-      stage = "IDLE";
-      currentExIdx = activeExIdx;
-      renderAll();
+      finishRestPhase();
     } else {
       renderStageBox();
     }
@@ -2642,6 +2731,37 @@ function renderExerciseConfigButtons() {
   Array.from(document.getElementById("prepGroup").children).forEach(btn => {
     btn.classList.toggle("active", btn.innerText === cfg.prepSeg + "s");
   });
+
+  const multiSection = document.getElementById("multiPartConfigSection");
+  const durationsContainer = document.getElementById("partDurationsContainer");
+  const viewedEx = getViewedEx();
+  if (multiSection && durationsContainer) {
+    const hasMulti = viewedEx && Array.isArray(viewedEx.partes) && viewedEx.partes.length > 1;
+    multiSection.style.display = hasMulti ? "block" : "none";
+    if (hasMulti) {
+      const restPartGroup = document.getElementById("restPartGroup");
+      if (restPartGroup) {
+        Array.from(restPartGroup.children).forEach(btn => {
+          btn.classList.toggle("active", btn.innerText === cfg.descansoParte + "s");
+        });
+      }
+      durationsContainer.innerHTML = viewedEx.partes.map((partLabel, idx) => {
+        const dur = getPartDurationSec(viewedEx, cfg, idx);
+        const isFixed = Array.isArray(cfg.duracionPartes) && Number.isFinite(Number(cfg.duracionPartes[idx])) && Number(cfg.duracionPartes[idx]) > 0;
+        return `<div class="config-strip">
+          <span style="max-width:52%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(partLabel)}">⏱️ ${escapeHtml(partLabel)}</span>
+          <div class="seg-group">
+            <button class="seg-btn" onclick="adjustPartDuration(${idx}, -5)">-5s</button>
+            <span style="font-family:var(--font-num); font-weight:700; color:${isFixed ? 'var(--primary)' : '#fff'}; padding:4px 6px;" title="${isFixed ? 'Duración fija' : 'Calculada por cadencia'}">${dur}s</span>
+            <button class="seg-btn" onclick="adjustPartDuration(${idx}, 5)">+5s</button>
+            ${isFixed ? `<button class="seg-btn" onclick="resetPartDuration(${idx})" title="Volver a cadencia automática">↺</button>` : ""}
+          </div>
+        </div>`;
+      }).join("");
+    } else {
+      durationsContainer.innerHTML = "";
+    }
+  }
 }
 
 function renderStageBox() {
@@ -2668,9 +2788,11 @@ function renderStageBox() {
     let statusVal = "";
     let statusSub = "";
 
-    if (stage === "REST_SET" || stage === "REST_AFTER_SETUP") {
+    if (stage === "REST_SET" || stage === "REST_PART" || stage === "REST_AFTER_SETUP") {
       statusVal = formatMMSS(restRemainingSeconds);
-      statusSub = `Descansando en: ${activeEx.nombre} (Serie ${currentSet}${activePartLabel})`;
+      statusSub = stage === "REST_PART"
+        ? `Descanso entre partes en: ${activeEx.nombre} — Siguiente: ${activeEx.partes ? activeEx.partes[currentPartIdx] : "siguiente parte"}`
+        : `Descansando en: ${activeEx.nombre} (Serie ${currentSet}${activePartLabel})`;
     } else if (stage === "WARMUP_PREP") {
       statusVal = prepRemainingSeconds + "s";
       statusSub = `Calentamiento ${currentWarmupStep}/2: ${activeEx.nombre}`;
@@ -2863,7 +2985,12 @@ function renderStageBox() {
     banner.innerText = `🟢 EN SERIE ${currentSet} DE ${ex.series}${partLabel}`;
     sub.innerText = "El marcapasos te guía en voz alta";
     giant.innerText = `${currentRepCount} / ${targetReps}`;
-    secTimer.innerText = `⏱️ Tiempo en serie: ${formatMMSS(currentWorkSeconds)}`;
+    const targetPartDur = currentEffectiveSecPerRep > 0
+      ? Math.round(targetReps * currentEffectiveSecPerRep)
+      : getPartDurationSec(ex, cfg, currentPartIdx);
+    secTimer.innerText = totalParts > 1
+      ? `⏱️ Tiempo en parte: ${formatMMSS(currentWorkSeconds)} / ${formatMMSS(targetPartDur)}`
+      : `⏱️ Tiempo en serie: ${formatMMSS(currentWorkSeconds)}`;
     controls.innerHTML = `
       <button class="btn-giant btn-green" onclick="finishWorkSet()">
         ✅ TERMINÉ LA SERIE (Solté pesas)
@@ -2886,7 +3013,9 @@ function renderStageBox() {
         <button class="btn-quick" onclick="restartCurrentSetCountdown()">🔄 Repetir</button>
       </div>
       <button class="btn-giant btn-blue" onclick="confirmSetAndProceed(false)">
-        😮‍💨 GUARDAR Y PASAR A DESCANSO (${cfg.descansoSerie}s)
+        ${currentPartIdx + 1 < totalParts
+          ? `➡️ GUARDAR Y SIGUIENTE PARTE (${cfg.descansoParte}s)`
+          : `😮‍💨 GUARDAR Y PASAR A DESCANSO (${cfg.descansoSerie}s)`}
       </button>
       ${currentSet === 1 ? `
         <button class="btn-quick" style="width:100%; background:#334155;" onclick="confirmSetAndProceed(true)">
@@ -2895,22 +3024,35 @@ function renderStageBox() {
       ` : ""}
     `;
   }
-  else if (stage === "REST_SET" || stage === "REST_AFTER_SETUP") {
+  else if (stage === "REST_SET" || stage === "REST_PART" || stage === "REST_AFTER_SETUP") {
     box.classList.add("stage-rest");
-    banner.innerText = stage === "REST_SET"
-      ? `😮‍💨 DESCANSO ENTRE SERIES`
-      : `😮‍💨 DESCANSO POST-ARMADO DE PESAS`;
-    sub.innerText = `Siguiente: Serie ${currentSet} de ${ex.series}${partLabel}`;
+    banner.innerText = stage === "REST_PART"
+      ? `🔀 DESCANSO ENTRE PARTES (${currentPartIdx + 1}/${totalParts})`
+      : stage === "REST_SET"
+        ? `😮‍💨 DESCANSO ENTRE SERIES`
+        : `😮‍💨 DESCANSO POST-ARMADO DE PESAS`;
+    sub.innerText = stage === "REST_PART"
+      ? `Siguiente: ${ex.partes ? ex.partes[currentPartIdx] : "Siguiente parte"}`
+      : `Siguiente: Serie ${currentSet} de ${ex.series}${partLabel}`;
     giant.innerText = formatMMSS(restRemainingSeconds);
-    secTimer.innerText = "Respira y recupera";
+    secTimer.innerText = stage === "REST_PART"
+      ? `Configurado: ${cfg.descansoParte}s (duración siguiente: ${getPartDurationSec(ex, cfg, currentPartIdx)}s)`
+      : "Respira y recupera";
     controls.innerHTML = `
+      ${stage === "REST_PART" ? `
+        <div class="seg-group" style="justify-content:center; margin-bottom:8px; flex-wrap:wrap;">
+          ${[5, 8, 15, 30, 45, 60].map(sec =>
+            `<button class="seg-btn${cfg.descansoParte === sec ? " active" : ""}" onclick="updateExConfig('descansoParte', ${sec})">${sec}s</button>`
+          ).join("")}
+        </div>
+      ` : ""}
       <div class="quick-row" style="margin-bottom:10px;">
         <button class="btn-quick" onclick="adjustRestLive(-15)">-15s</button>
         <button class="btn-quick" onclick="adjustRestLive(15)">+15s</button>
         <button class="btn-quick" onclick="adjustRestLive(30)">+30s</button>
       </div>
       <button class="btn-giant btn-green" onclick="startPrepCountdown()">
-        ⚡ SALTAR DESCANSO E INICIAR SERIE ${currentSet}
+        ⚡ ${stage === "REST_PART" ? `SALTAR E INICIAR PARTE ${currentPartIdx + 1}/${totalParts}` : `SALTAR DESCANSO E INICIAR SERIE ${currentSet}`}
       </button>
     `;
   }
