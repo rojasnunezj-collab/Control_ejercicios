@@ -1061,7 +1061,89 @@
 // ============================================================================
 // ENHANCEMENTS: VISUAL SERIES TRACKER + HAPTICS + EQUIPMENT ADVICE
 // ============================================================================
-let exerciseCompletedSets = JSON.parse(localStorage.getItem("gym_completed_sets_v2") || "{}");
+const COMPLETED_SETS_STORAGE_KEY = "gym_completed_sets_v2";
+
+function getTodayDateKey() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function loadCompletedSets() {
+  const today = getTodayDateKey();
+  try {
+    const raw = localStorage.getItem(COMPLETED_SETS_STORAGE_KEY);
+    if (!raw) return { date: today, sets: {} };
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      parsed.date === today &&
+      parsed.sets &&
+      typeof parsed.sets === "object" &&
+      !Array.isArray(parsed.sets)
+    ) {
+      const cleanSets = {};
+      Object.keys(parsed.sets).forEach(exId => {
+        if (!Array.isArray(parsed.sets[exId])) return;
+        const valid = parsed.sets[exId].filter(
+          c => c && typeof c === "object" && Number.isInteger(c.set) && c.set >= 1
+        );
+        if (valid.length > 0) cleanSets[exId] = valid;
+      });
+      return { date: today, sets: cleanSets };
+    }
+    // Datos antiguos sin fecha o de otro día: limpiar para empezar en blanco
+    localStorage.setItem(COMPLETED_SETS_STORAGE_KEY, JSON.stringify({ date: today, sets: {} }));
+  } catch (e) {}
+  return { date: today, sets: {} };
+}
+
+function saveCompletedSets() {
+  try {
+    localStorage.setItem(
+      COMPLETED_SETS_STORAGE_KEY,
+      JSON.stringify({ date: completedSetsDate, sets: exerciseCompletedSets })
+    );
+  } catch (e) {}
+}
+
+function ensureCurrentSessionDate() {
+  const today = getTodayDateKey();
+  if (completedSetsDate !== today) {
+    completedSetsDate = today;
+    exerciseCompletedSets = {};
+    exerciseProgress = {};
+    saveCompletedSets();
+  }
+}
+
+function resetCompletedSetsForBlock(blockKey) {
+  const block = RUTINA[blockKey];
+  if (!block || !Array.isArray(block.ejercicios)) return;
+  block.ejercicios.forEach(ex => {
+    delete exerciseCompletedSets[ex.id];
+    delete exerciseProgress[ex.id];
+  });
+  saveCompletedSets();
+}
+
+function getNextUncompletedSet(ex) {
+  if (!ex) return 1;
+  const completed = Array.isArray(exerciseCompletedSets[ex.id]) ? exerciseCompletedSets[ex.id] : [];
+  for (let s = 1; s <= ex.series; s++) {
+    if (!completed.some(c => c && c.set === s)) return s;
+  }
+  return ex.series;
+}
+
+const initialCompletedState = loadCompletedSets();
+let completedSetsDate = initialCompletedState.date;
+let exerciseCompletedSets = initialCompletedState.sets;
+let pendingPartReps = [];
 
 function triggerHaptic(type = "impact", style = "medium") {
   try {
@@ -1095,18 +1177,31 @@ function renderSeriesPills() {
   const container = document.getElementById("seriesPillsContainer");
   if (!container) return;
   const ex = getViewedEx();
+  if (!ex) return;
   const prog = (currentExIdx === activeExIdx) ? { currentSet, currentPartIdx } : getExProgress(ex);
-  const completed = (exerciseCompletedSets[ex.id] || []);
+  const completed = Array.isArray(exerciseCompletedSets[ex.id])
+    ? exerciseCompletedSets[ex.id]
+    : [];
+  const totalParts = getTotalPartsForCurrentSet(ex, prog.currentSet);
+  const isActiveSetStage = (stage === "PREP" || stage === "WORK" || stage === "CONFIRM_REPS");
+
+  const cols = Math.max(1, Math.min(ex.series || 4, 4));
+  container.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
 
   let html = '';
   for (let s = 1; s <= ex.series; s++) {
-    const past = completed.find(c => c.set === s);
-    const isCurrent = (s === prog.currentSet && stage !== "IDLE" && currentExIdx === activeExIdx);
+    const past = completed.find(c => c && c.set === s);
+    const isCurrent = (s === prog.currentSet && isActiveSetStage && currentExIdx === activeExIdx);
 
-    if (past) {
-      html += `<div class="series-pill pill-done" title="Completada"><span class="pill-check">✓</span> <span class="pill-label">S${s}:</span> <b>${past.reps}r</b></div>`;
-    } else if (isCurrent) {
-      html += `<div class="series-pill pill-active"><span class="pill-dot">●</span> <span class="pill-label">S${s}:</span> <b>En curso</b></div>`;
+    if (isCurrent) {
+      const partTxt = totalParts > 1 ? `P${prog.currentPartIdx + 1}/${totalParts}` : "En curso";
+      html += `<div class="series-pill pill-active"><span class="pill-dot">●</span> <span class="pill-label">S${s}:</span> <b>${partTxt}</b></div>`;
+    } else if (past) {
+      const repsNum = Number(past.reps) || 0;
+      const tip = (Array.isArray(past.partReps) && past.partReps.length > 1)
+        ? `Completada (${past.partReps.map(r => Number(r) || 0).join("/")} reps)`
+        : "Completada";
+      html += `<div class="series-pill pill-done" title="${tip}"><span class="pill-check">✓</span> <span class="pill-label">S${s}:</span> <b>${repsNum}r</b></div>`;
     } else if (s === prog.currentSet) {
       html += `<div class="series-pill pill-next"><span class="pill-label">S${s}:</span> <b>Turno</b></div>`;
     } else {
@@ -1223,16 +1318,33 @@ window.addEventListener("DOMContentLoaded", () => {
   syncRestTimerIfActive();
 });
 
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
-    restoreScoopTimerIfActive();
-    syncRestTimerIfActive();
+function handleResumeFromBackground() {
+  const prevDate = completedSetsDate;
+  if (stage === "IDLE") {
+    ensureCurrentSessionDate();
+    if (prevDate !== completedSetsDate) {
+      clearTimers();
+      warmupCompletedMap = {};
+      isWarmupSet = false;
+      currentWarmupStep = 1;
+      currentSet = 1;
+      currentPartIdx = 0;
+      pendingPartReps = [];
+      renderAll();
+      restoreScoopTimerIfActive();
+      return;
+    }
   }
-});
-window.addEventListener("focus", () => {
   restoreScoopTimerIfActive();
   syncRestTimerIfActive();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    handleResumeFromBackground();
+  }
 });
+window.addEventListener("focus", handleResumeFromBackground);
 
 let showExerciseMedia = localStorage.getItem("gym_show_media") !== "false";
 
@@ -1417,7 +1529,7 @@ function getCurrentEx() {
 function getExProgress(ex) {
   if (!ex) return { currentSet: 1, currentPartIdx: 0 };
   if (!exerciseProgress[ex.id]) {
-    exerciseProgress[ex.id] = { currentSet: 1, currentPartIdx: 0 };
+    exerciseProgress[ex.id] = { currentSet: getNextUncompletedSet(ex), currentPartIdx: 0 };
   }
   return exerciseProgress[ex.id];
 }
@@ -1445,6 +1557,7 @@ function getTotalPartsForCurrentSet(ex, set = currentSet) {
 }
 
 function selectBlock(blockKey) {
+  ensureCurrentSessionDate();
   clearTimers();
   currentBlockKey = blockKey;
   currentExIdx = 0;
@@ -1453,8 +1566,10 @@ function selectBlock(blockKey) {
   warmupCompletedMap = {};
   isWarmupSet = false;
   currentWarmupStep = 1;
-  currentSet = 1;
-  currentPartIdx = 0;
+  const firstProg = getExProgress(getActiveEx());
+  currentSet = firstProg.currentSet;
+  currentPartIdx = firstProg.currentPartIdx;
+  pendingPartReps = [];
   stage = "IDLE";
   ["b1", "b2", "b3"].forEach(k => {
     document.getElementById("tab-" + k).classList.toggle("active", k === blockKey);
@@ -1507,6 +1622,7 @@ function switchToViewedExercise() {
   const prog = getExProgress(getViewedEx());
   currentSet = prog.currentSet;
   currentPartIdx = prog.currentPartIdx;
+  pendingPartReps = [];
   stage = "IDLE";
   renderAll();
 }
@@ -1837,17 +1953,11 @@ function confirmSetAndProceed(calibratePace = false) {
     segPorRep: cfg.segPorRep
   });
   lastSetupLoggedSeconds = 0;
-  if (!exerciseCompletedSets[ex.id]) exerciseCompletedSets[ex.id] = [];
-  exerciseCompletedSets[ex.id] = exerciseCompletedSets[ex.id].filter(c => c.set !== currentSet);
-  exerciseCompletedSets[ex.id].push({
-    set: currentSet,
-    reps: confirmedReps,
-    peso: cfg.peso,
-    timeSec: currentWorkSeconds,
-    timestamp: new Date().toLocaleTimeString()
-  });
-  localStorage.setItem("gym_completed_sets_v2", JSON.stringify(exerciseCompletedSets));
   triggerHaptic("notification", "success");
+
+  // Guardar reps de la parte actual para que en ejercicios multiparte se registre la primera parte correctamente
+  if (currentPartIdx === 0) pendingPartReps = [];
+  pendingPartReps.push(Number(confirmedReps) || 0);
 
   // ¿Falta el otro brazo/pierna o la segunda parte de la superserie?
   if (currentPartIdx + 1 < totalParts) {
@@ -1859,7 +1969,23 @@ function confirmSetAndProceed(calibratePace = false) {
     return;
   }
 
-  // Se completaron todas las partes de esta serie
+  // Se completaron todas las partes de esta serie: marcarla como completada
+  const primaryReps = pendingPartReps.length > 0 ? pendingPartReps[0] : (Number(confirmedReps) || 0);
+  const completedEntry = {
+    set: currentSet,
+    reps: primaryReps,
+    peso: cfg.peso,
+    timeSec: currentWorkSeconds,
+    timestamp: new Date().toLocaleTimeString()
+  };
+  if (pendingPartReps.length > 1) completedEntry.partReps = pendingPartReps.slice();
+  pendingPartReps = [];
+
+  if (!Array.isArray(exerciseCompletedSets[ex.id])) exerciseCompletedSets[ex.id] = [];
+  exerciseCompletedSets[ex.id] = exerciseCompletedSets[ex.id].filter(c => c && c.set !== currentSet);
+  exerciseCompletedSets[ex.id].push(completedEntry);
+  saveCompletedSets();
+
   currentPartIdx = 0;
 
   if (currentSet < ex.series) {
@@ -2552,6 +2678,18 @@ function finishWorkoutSession() {
     preEntrenoTomado: preWorkoutTaken
   };
   sendToSheets(payload);
+  clearTimers();
+  resetCompletedSetsForBlock(currentBlockKey);
+  activeExIdx = 0;
+  currentExIdx = 0;
+  currentSet = 1;
+  currentPartIdx = 0;
+  pendingPartReps = [];
+  warmupCompletedMap = {};
+  isWarmupSet = false;
+  currentWarmupStep = 1;
+  stage = "IDLE";
+  renderAll();
 
   if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.sendData) {
     try { window.Telegram.WebApp.sendData(JSON.stringify(payload)); } catch (e) {}
@@ -2613,22 +2751,33 @@ function sendCoachQuickPrompt(promptText) {
   sendCoachMessage(promptText);
 }
 
-function appendCoachChat(sender, text) {
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function appendCoachChat(sender, text, allowBasicHtml = false) {
   const container = document.getElementById("coachChatContainer");
   const msgDiv = document.createElement("div");
   const msgId = "cmsg_" + Date.now() + "_" + Math.floor(Math.random()*1000);
   msgDiv.id = msgId;
   msgDiv.className = sender === "user" ? "coach-msg-user" : "coach-msg-bot";
-  msgDiv.innerHTML = text.replace(/\n/g, "<br>");
+  const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
+  msgDiv.innerHTML = safeText.replace(/\n/g, "<br>");
   container.appendChild(msgDiv);
   container.scrollTop = container.scrollHeight;
   return msgId;
 }
 
-function updateCoachChat(msgId, text) {
+function updateCoachChat(msgId, text, allowBasicHtml = false) {
   const el = document.getElementById(msgId);
   if (el) {
-    el.innerHTML = text.replace(/\n/g, "<br>");
+    const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
+    el.innerHTML = safeText.replace(/\n/g, "<br>");
     const container = document.getElementById("coachChatContainer");
     if (container) container.scrollTop = container.scrollHeight;
   }
@@ -2641,13 +2790,17 @@ async function sendCoachMessage(overrideText = null) {
   if (!overrideText) inputEl.value = "";
 
   appendCoachChat("user", query);
-  const typingId = appendCoachChat("assistant", "🤔 <i>Analizando tu rutina, equipamiento y datos...</i>");
+  const typingId = appendCoachChat("assistant", "🤔 <i>Analizando tu rutina, equipamiento y datos...</i>", true);
 
   try {
-    const answer = await queryCoachIntelligence(query);
-    updateCoachChat(typingId, answer);
+    const result = await queryCoachIntelligence(query);
+    if (result && typeof result === "object" && "html" in result) {
+      updateCoachChat(typingId, result.html, true);
+    } else {
+      updateCoachChat(typingId, result, false);
+    }
   } catch (e) {
-    updateCoachChat(typingId, "Error al consultar: " + e.message);
+    updateCoachChat(typingId, "Error al consultar: " + e.message, false);
   }
 }
 
@@ -2699,44 +2852,44 @@ Responde de forma concisa, motivadora, empática y práctica en español. Si el 
 
   // 0. Preguntas sobre calentamiento y aproximación
   if (q.includes("calentamiento") || q.includes("calentar") || q.includes("caliento") || q.includes("aproximacion") || q.includes("aproximar")) {
-    return `🔥 <b>Protocolo Oficial de los 2 Calentamientos con Barra 10 kg:</b><br><br>` +
+    return { html: `🔥 <b>Protocolo Oficial de los 2 Calentamientos con Barra 10 kg:</b><br><br>` +
       `Antes de tus series de 20 kg y 24 kg, la app te guía en <b>2 series obligatorias de calentamiento</b>:<br>` +
       `1️⃣ <b>Calentamiento 1/2 (Activación y Movilidad):</b> 10 repeticiones fluidas con la barra ligera de 10 kg para bombear líquido sinovial y calentar tendones.<br>` +
       `2️⃣ <b>Calentamiento 2/2 (Aproximación Neuromuscular):</b> 10 repeticiones con la barra de 10 kg afianzando el rango completo de movimiento y técnica.<br><br>` +
-      `⏱️ Tienes un descanso breve de 25 segundos entre ambos calentamientos, y al culminar, 45 segundos para colocar tus discos pesados para la Serie 1.`;
+      `⏱️ Tienes un descanso breve de 25 segundos entre ambos calentamientos, y al culminar, 45 segundos para colocar tus discos pesados para la Serie 1.` };
   }
 
   // 1. Dolor en hombro / deltoides / manguito
   if (q.includes("hombro") || q.includes("manguito") || q.includes("rotador") || q.includes("clavicula")) {
-    return `🩺 <b>Adaptación para Dolor de Hombro:</b><br><br>` +
+    return { html: `🩺 <b>Adaptación para Dolor de Hombro:</b><br><br>` +
       `1. <b>En Remo Vertical + Press Militar (b1_e1):</b> No subas los codos por encima de la línea del hombro en el remo para evitar pinzamiento. Si el press militar molesta, bájale a la <b>Barra de 10 kg</b> o usa tus <b>2 Mancuernas de 7 kg con agarre neutro</b> (palmas enfrentadas).<br>` +
       `2. <b>Press en Suelo (b1_e2 y b1_e3):</b> Mantén los codos pegados a 45° del cuerpo (no abiertos en cruz).<br>` +
-      `3. <b>Elevaciones Laterales (b2_e5):</b> Inclina levemente el torso hacia adelante y eleva en el plano escapular (30° hacia adelante), no totalmente lateral.`;
+      `3. <b>Elevaciones Laterales (b2_e5):</b> Inclina levemente el torso hacia adelante y eleva en el plano escapular (30° hacia adelante), no totalmente lateral.` };
   }
 
   // 2. Dolor en rodilla / pierna / menisco
   if (q.includes("rodilla") || q.includes("menisco") || q.includes("patelar") || q.includes("cuadriceps")) {
-    return `🩺 <b>Adaptación para Dolor de Rodilla:</b><br><br>` +
+    return { html: `🩺 <b>Adaptación para Dolor de Rodilla:</b><br><br>` +
       `1. <b>Sentadilla (b3_e2):</b> Reduce de 24 kg a la <b>Barra de 10 kg</b> o haz la sentadilla hacia un banco/silla (Box Squat) para limitar la flexión a 90° sin impacto rotuliano.<br>` +
       `2. <b>Zancadas (b3_e3):</b> Hazlas <b>hacia atrás (zancada reversa)</b> en vez de hacia adelante. La zancada hacia atrás reduce en un 60% la presión sobre el tendón rotuliano.<br>` +
-      `3. Si persiste molestia aguda, enfócate hoy en <b>Puente de Glúteos y Pantorrillas</b> que no cargan la articulación.`;
+      `3. Si persiste molestia aguda, enfócate hoy en <b>Puente de Glúteos y Pantorrillas</b> que no cargan la articulación.` };
   }
 
   // 3. Dolor lumbar / espalda
   if (q.includes("espalda") || q.includes("lumbar") || q.includes("columna")) {
-    return `🩺 <b>Protección Lumbar y Espalda:</b><br><br>` +
+    return { html: `🩺 <b>Protección Lumbar y Espalda:</b><br><br>` +
       `1. <b>Activación de Core:</b> En sentadillas y remo, respira diafragmático y bloquea el abdomen antes de cada repetición.<br>` +
       `2. <b>Leñador con Mancuerna (b3_e5):</b> Gira pivotando la punta del pie trasero y con la cadera; nunca gires forzando la cintura.<br>` +
-      `3. <b>Extensión de Tríceps tras nuca (b1_e5):</b> Apoya la espalda firmemente contra una pared o respaldo para no arquear la columna baja con los 14 kg.`;
+      `3. <b>Extensión de Tríceps tras nuca (b1_e5):</b> Apoya la espalda firmemente contra una pared o respaldo para no arquear la columna baja con los 14 kg.` };
   }
 
   // 4. Reprogramación de días / No entrenar hoy
   if (q.includes("no haré") || q.includes("no puedo") || q.includes("cambiar") || q.includes("dia") || q.includes("mañana") || q.includes("tiempo")) {
     if (q.includes("dia") || q.includes("no puedo") || q.includes("no haré") || q.includes("semana") || q.includes("cambiar")) {
-      return `📅 <b>Estrategia de Reprogramación Semanal:</b><br><br>` +
+      return { html: `📅 <b>Estrategia de Reprogramación Semanal:</b><br><br>` +
         `• <b>Estructura base:</b> Bloque 1 (Lun/Jue - Empuje), Bloque 2 (Mar/Vie - Tracción), Bloque 3 (Mié/Sáb - Piernas).<br>` +
         `• <b>Si no puedes entrenar hoy:</b> Descansa hoy sin culpa. Mañana retomas el bloque correspondiente. La regla clave es dejar <b>al menos 24 a 48h</b> entre entrenamientos del mismo grupo muscular.<br>` +
-        `• <b>Si sientes el tren superior agotado:</b> Salta hoy al <b>Bloque 3 (Piernas y Oblicuos)</b> tocando la pestaña superior.`;
+        `• <b>Si sientes el tren superior agotado:</b> Salta hoy al <b>Bloque 3 (Piernas y Oblicuos)</b> tocando la pestaña superior.` };
     }
   }
 
@@ -2747,21 +2900,21 @@ Responde de forma concisa, motivadora, empática y práctica en español. Si el 
     const restPct = totalSessionSec > 0 ? Math.round((totalRestSec / totalSessionSec) * 100) : 0;
     const setupPct = totalSessionSec > 0 ? Math.round((totalSetupSec / totalSessionSec) * 100) : 0;
 
-    return `📊 <b>Análisis de tus Tiempos de Entrenamiento:</b><br><br>` +
+    return { html: `📊 <b>Análisis de tus Tiempos de Entrenamiento:</b><br><br>` +
       `• 🟢 <b>Tiempo efectivo bajo tensión:</b> ${formatMMSS(totalWorkSec)} (${workPct}% de la sesión)<br>` +
       `• 🟠 <b>Tiempo armando pesas:</b> ${formatMMSS(totalSetupSec)} (${setupPct}%)<br>` +
       `• 🔵 <b>Tiempo en descanso:</b> ${formatMMSS(totalRestSec)} (${restPct}%)<br><br>` +
       `💡 <b>Diagnóstico y Consejos:</b><br>` +
       `1. Mantén tus descansos entre series en <b>60 segundos</b> para hipertrofia, y hasta <b>90 segundos</b> en ejercicios pesados como la sentadilla.<br>` +
       `2. Deja tus discos de 5 kg y mancuernas de 7 kg cerca de la colchoneta para que el armado no tome más de 30-40 segundos.<br>` +
-      `3. Tu ritmo base por repetición está calibrado para estimular la fase excéntrica y maximizar la ganancia muscular.`;
+      `3. Tu ritmo base por repetición está calibrado para estimular la fase excéntrica y maximizar la ganancia muscular.` };
   }
 
   // Respuesta general personalizada
-  return `💪 <b>Recomendación de tu Entrenador:</b><br><br>` +
-    `Entendido: "${userMsg}".<br><br>` +
+  return { html: `💪 <b>Recomendación de tu Entrenador:</b><br><br>` +
+    `Entendido: "${escapeHtml(userMsg)}".<br><br>` +
     `Recuerda que en tu rutina casera tienes disponible la <b>Barra de 10 kg para calentar</b> articulaciones antes de saltar a 24 kg, y tus <b>2 Mancuernas de 7 kg</b> para ejercicios unilaterales y press de pecho seguro en el suelo.<br><br>` +
-    `¿Quieres consultar sobre algún ejercicio en específico o ajustar los descansos?`;
+    `¿Quieres consultar sobre algún ejercicio en específico o ajustar los descansos?` };
 }
 
 </script>

@@ -4,14 +4,21 @@
  * ============================================================================
  * INSTRUCCIONES:
  * 1. Pega este código en Extensiones -> Apps Script de tu Google Sheets.
- * 2. Ejecuta una vez la función "inicializarHojas" desde el botón "Ejecutar" arriba.
+ * 2. Configura TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en Configuración del proyecto
+ *    -> Propiedades de secuencia de comandos (Script Properties).
+ * 3. Ejecuta una vez la función "inicializarHojas" desde el botón "Ejecutar" arriba.
  *    Esto creará y poblará las 3 pestañas automáticamente con todos los 17 ejercicios.
- * 3. Haz clic en "Implementar" -> "Gestionar implementaciones" -> Editar (o Nueva implementación)
+ * 4. Haz clic en "Implementar" -> "Gestionar implementaciones" -> Editar (o Nueva implementación)
  *    -> Tipo: "Aplicación web" -> Versión: "Nueva versión" -> Implementar.
  */
 
-const TELEGRAM_BOT_TOKEN = "8933766777:AAE4_prabw0hjGys8vP3p7Qk4glLnV8ia_M";
-const TELEGRAM_CHAT_ID = "8933766777";
+function getTelegramConfig() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    token: props.getProperty("TELEGRAM_BOT_TOKEN") || "",
+    chatId: props.getProperty("TELEGRAM_CHAT_ID") || ""
+  };
+}
 
 // Catálogo completo de los 17 ejercicios de tu rutina para poblar Config_Rutina
 const CATALOGO_RUTINA = [
@@ -219,14 +226,15 @@ function doPost(e) {
     }
 
     // 4. FINALIZAR RUTINA Y NOTIFICAR POR TELEGRAM
-    if (body.accion === "finalizar_rutina" && TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
+    const tg = getTelegramConfig();
+    if (body.accion === "finalizar_rutina" && tg.token && tg.chatId) {
       const msg = "🏋️ *ENTRENAMIENTO COMPLETADO*\n" +
                   "📅 *Bloque:* " + body.bloque + "\n" +
                   "⏱️ *Tiempo efectivo en series:* " + body.totalSerieStr + "\n" +
                   "🔧 *Tiempo armando pesas:* " + body.totalArmadoStr + "\n" +
                   "😮‍💨 *Tiempo en descanso:* " + body.totalDescansoStr + "\n" +
                   "⚡ *Pre-entreno tomado:* " + (body.preEntrenoTomado ? "Sí" : "No");
-      enviarMensajeTelegram(msg);
+      enviarMensajeTelegram(msg, tg);
     }
 
     return ContentService.createTextOutput(JSON.stringify({ status: "ok" }))
@@ -276,13 +284,15 @@ function actualizarOInsertarConfig(ss, item) {
   }
 }
 
-function enviarMensajeTelegram(texto) {
-  const url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage";
+function enviarMensajeTelegram(texto, tgConfig) {
+  const tg = tgConfig || getTelegramConfig();
+  if (!tg.token || !tg.chatId) return;
+  const url = "https://api.telegram.org/bot" + tg.token + "/sendMessage";
   UrlFetchApp.fetch(url, {
     method: "post",
     contentType: "application/json",
     payload: JSON.stringify({
-      chat_id: TELEGRAM_CHAT_ID,
+      chat_id: tg.chatId,
       text: texto,
       parse_mode: "Markdown"
     })
