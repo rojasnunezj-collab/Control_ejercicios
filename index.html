@@ -792,6 +792,58 @@
       line-height: 1.4;
       font-size: 0.85rem;
     }
+
+    .coach-action-card {
+      margin-top: 8px;
+      background: var(--bg);
+      border: 1px solid rgba(243, 156, 18, 0.35);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.8rem;
+    }
+
+    .btn-apply-action {
+      margin-top: 6px;
+      background: var(--green);
+      color: #0d0e11;
+      border: none;
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-family: var(--font-display);
+      font-weight: 800;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+
+    .btn-apply-action:disabled {
+      background: rgba(16, 185, 129, 0.25);
+      color: #34d399;
+      cursor: default;
+    }
+
+    .coach-profile-box {
+      background: var(--bg);
+      border: 1px solid var(--card-border);
+      border-radius: 6px;
+      padding: 10px;
+      margin-bottom: 8px;
+      display: none;
+      font-size: 0.78rem;
+    }
+
+    .coach-profile-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .coach-profile-grid .input-text {
+      margin-bottom: 0;
+      padding: 6px 8px;
+      font-size: 0.8rem;
+    }
   </style>
 </head>
 <body>
@@ -1041,10 +1093,9 @@
       </label>
       <input type="number" id="scoopTotalInput" class="input-text" value="30" />
 
-      <label style="font-family:var(--font-display); font-size:0.8rem; color:var(--muted); text-transform:uppercase;">
-        Clave Gemini API (Opcional):
-      </label>
-      <input type="password" id="geminiApiKeyInput" class="input-text" placeholder="AIzaSy... (Opcional)" />
+      <p style="font-size:0.76rem; color:var(--muted); margin-bottom:10px; padding:8px; background:var(--bg); border:1px solid var(--card-border); border-radius:4px;">
+        🔒 <b>Coach IA seguro:</b> ya no necesitas pegar tu clave Gemini aquí. Configura <code>GEMINI_API_KEY</code> en Google Apps Script → Propiedades de secuencia de comandos (si no está puesta, el Coach funciona igual en modo agéntico local).
+      </p>
 
       <div style="display:flex; gap:6px; margin-top:8px;">
         <button class="btn-giant btn-green" style="flex:1;" onclick="saveSettings()">Guardar</button>
@@ -1057,22 +1108,60 @@
   <div class="modal" id="coachModal">
     <div class="modal-content" style="max-height:92vh; display:flex; flex-direction:column;">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-        <h3 class="modal-title" style="margin:0;">🤖 Coach Inteligente</h3>
-        <button class="btn-arrow" onclick="closeCoachModal()">✖ Cerrar</button>
+        <h3 class="modal-title" style="margin:0;">🤖 Coach Agéntico</h3>
+        <div style="display:flex; gap:6px;">
+          <button class="btn-arrow" onclick="toggleCoachProfilePanel()">👤 Perfil</button>
+          <button class="btn-arrow" onclick="closeCoachModal()">✖ Cerrar</button>
+        </div>
+      </div>
+
+      <div id="coachProfilePanel" class="coach-profile-box">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <b style="color:var(--primary); font-family:var(--font-display); text-transform:uppercase;">Tu Contextura y Objetivo</b>
+          <span id="coachBmiBadge" style="font-family:var(--font-num); font-size:0.72rem; color:#34d399;"></span>
+        </div>
+        <div class="coach-profile-grid">
+          <input type="number" id="profPesoKg" class="input-text" placeholder="Peso (kg)" min="30" max="250" step="0.5" />
+          <input type="number" id="profEstaturaCm" class="input-text" placeholder="Estatura (cm)" min="120" max="230" />
+          <select id="profContextura" class="input-text">
+            <option value="no_seguro">Contextura: No seguro</option>
+            <option value="ectomorfo">Ectomorfo (delgado)</option>
+            <option value="mesomorfo">Mesomorfo (atlético)</option>
+            <option value="endomorfo">Endomorfo (robusto)</option>
+          </select>
+          <select id="profObjetivo" class="input-text">
+            <option value="hipertrofia">Objetivo: Ganar músculo</option>
+            <option value="recomposicion">Recomposición corporal</option>
+            <option value="definicion">Definición / bajar grasa</option>
+            <option value="fuerza">Fuerza</option>
+          </select>
+          <select id="profDias" class="input-text">
+            <option value="3">3 días / semana</option>
+            <option value="4">4 días / semana</option>
+            <option value="5">5 días / semana</option>
+            <option value="6" selected>6 días / semana</option>
+          </select>
+          <input type="text" id="profMolestias" class="input-text" placeholder="Molestias (ej: hombro, rodilla)" />
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button class="btn-apply-action" style="flex:1; margin:0;" onclick="saveUserProfile()">💾 Guardar Perfil</button>
+          <button class="btn-arrow" onclick="sendCoachQuickPrompt('Analiza mi contextura y recomiendame ajustes para mi rutina')">✨ Analizar</button>
+        </div>
       </div>
 
       <div style="display:flex; gap:6px; overflow-x:auto; padding-bottom:6px; margin-bottom:8px; -webkit-overflow-scrolling:touch;">
+        <button class="pill" onclick="sendCoachQuickPrompt('Analiza mi contextura y recomiendame ajustes para mi rutina')">🧬 Mi contextura</button>
+        <button class="pill" onclick="sendCoachQuickPrompt('Analiza mi historial y progreso en Google Sheets')">📈 Mi progreso</button>
+        <button class="pill" onclick="sendCoachQuickPrompt('Reprograma mi semana según mis días disponibles')">📅 Reprogramar semana</button>
         <button class="pill" onclick="sendCoachQuickPrompt('Me duele el hombro, ¿qué ejercicios cambio hoy?')">🩹 Dolor hombro</button>
         <button class="pill" onclick="sendCoachQuickPrompt('Me duele la rodilla, ¿cómo adapto el entreno?')">🩹 Dolor rodilla</button>
-        <button class="pill" onclick="sendCoachQuickPrompt('Hoy no puedo entrenar, ¿cómo reorganizo la semana?')">📅 Cambiar días</button>
         <button class="pill" onclick="sendCoachQuickPrompt('Analiza mis tiempos y cómo mejorar')">📊 Mis tiempos</button>
       </div>
 
       <div id="coachChatContainer" style="flex:1; overflow-y:auto; background:var(--bg); border:1px solid var(--card-border); border-radius:6px; padding:10px; margin-bottom:10px; display:flex; flex-direction:column; gap:8px; max-height:48vh;">
         <div class="coach-msg-bot">
-          👋 <b>¡Hola! Soy tu Coach Inteligente.</b><br>
-          Conozco tu rutina exacta (Empuje, Tracción, Piernas) y tu equipo casero (barra hasta 24 kg y 2 mancuernas de 7 kg que se unen en 14 kg).<br><br>
-          Dime si tienes molestias, si necesitas cambiar días o pídeme analizar tus tiempos de series y descansos.
+          👋 <b>¡Hola! Soy tu Coach Agéntico.</b><br>
+          Conozco tu rutina exacta, tu equipo en casa y leo tu historial de Google Sheets. Completa tu <b>👤 Perfil</b> (peso, estatura, contextura y objetivo) y podré proponerte <b>cambios aplicables en 1 toque</b> (pesos, descansos, ejercicios y horario semanal).
         </div>
       </div>
 
@@ -1565,17 +1654,21 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("scoopCountDisplay").innerText = scoopRemaining + " scoops";
   document.getElementById("gasUrlInput").value = gasUrl;
   document.getElementById("scoopTotalInput").value = scoopRemaining;
-  const savedKey = localStorage.getItem("gym_gemini_api_key") || "";
-  const keyInput = document.getElementById("geminiApiKeyInput");
-  if (keyInput) keyInput.value = savedKey;
+  try { localStorage.removeItem("gym_gemini_api_key"); } catch (e) {}
+
+  applyRoutineOverrides();
+  renderDayTabLabels();
 
   // Si hay una sesión activa de hoy, restaurarla en vez de reiniciar desde 0
   if (!restoreSessionIfExists()) {
-    // Detectar día de la semana automáticamente (1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb)
-    const day = new Date().getDay();
-    if (day === 2 || day === 5) selectBlock("b2");
-    else if (day === 3 || day === 6) selectBlock("b3");
-    else selectBlock("b1");
+    // Detectar bloque según horario semanal configurable
+    const todayKey = String(new Date().getDay());
+    const scheduled = weekSchedule[todayKey];
+    if (scheduled === "b1" || scheduled === "b2" || scheduled === "b3") {
+      selectBlock(scheduled);
+    } else {
+      selectBlock("b1");
+    }
   }
 
   if (gasUrl) syncConfigsFromSheets();
@@ -3278,6 +3371,9 @@ function syncConfigsFromSheets() {
       if (data && data.configs) {
         Object.keys(data.configs).forEach(id => {
           savedConfigs[id] = { ...(savedConfigs[id] || {}), ...data.configs[id] };
+          if (routineOverrides[id] && typeof routineOverrides[id].peso === "string" && routineOverrides[id].peso.trim()) {
+            savedConfigs[id].peso = routineOverrides[id].peso.trim();
+          }
         });
         localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs));
         if (badge) {
@@ -3285,7 +3381,15 @@ function syncConfigsFromSheets() {
           badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> <span>Sheets (${count} activos)</span>`;
           badge.className = "sync-pill connected";
         }
-        renderAll();
+        if (Array.isArray(data.historial)) {
+          sheetHistory = data.historial
+            .filter(r => r && typeof r === "object" && !Array.isArray(r))
+            .slice(-120);
+          try { localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(sheetHistory)); } catch (e) {}
+        }
+        if (stage !== "WORK" && stage !== "WARMUP_WORK" && stage !== "PREP" && stage !== "WARMUP_PREP") {
+          renderAll();
+        }
       }
     })
     .catch((err) => {
@@ -3389,20 +3493,209 @@ function saveSettings() {
   scoopRemaining = Number(document.getElementById("scoopTotalInput").value) || 30;
   localStorage.setItem("gym_gas_url", gasUrl);
   localStorage.setItem("gym_scoops_left", String(scoopRemaining));
-  const keyInput = document.getElementById("geminiApiKeyInput");
-  if (keyInput) {
-    localStorage.setItem("gym_gemini_api_key", keyInput.value.trim());
-  }
   document.getElementById("scoopCountDisplay").innerText = scoopRemaining + " scoops";
   closeSettings();
   if (gasUrl) syncConfigsFromSheets();
 }
 
 // ============================================================================
-// ENTRENADOR INTELIGENTE (AI COACH)
+// PERFIL DE CONTEXTURA, HORARIO SEMANAL, HISTORIAL Y COACH AGÉNTICO
 // ============================================================================
+const PROFILE_STORAGE_KEY = "gym_user_profile_v1";
+const SCHEDULE_STORAGE_KEY = "gym_week_schedule_v1";
+const OVERRIDES_STORAGE_KEY = "gym_routine_overrides_v1";
+const HISTORY_CACHE_KEY = "gym_history_cache_v1";
+const DEFAULT_WEEK_SCHEDULE = { "0": "descanso", "1": "b1", "2": "b2", "3": "b3", "4": "b1", "5": "b2", "6": "b3" };
+const DAY_SHORT_NAMES = { "0": "DOM", "1": "LUN", "2": "MAR", "3": "MIÉ", "4": "JUE", "5": "VIE", "6": "SÁB" };
+const ALLOWED_COACH_CONFIG_FIELDS = new Set([
+  "peso", "descansoSerie", "descansoArmado", "descansoCalentamiento", "descansoParte", "prepSeg", "segPorRep"
+]);
+
+function safeReadJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(fallback)) return Array.isArray(parsed) ? parsed : fallback;
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function sanitizeUserProfile(raw) {
+  const src = (raw && typeof raw === "object" && !Array.isArray(raw)) ? raw : {};
+  const pesoNum = Number(src.pesoKg);
+  const estNum = Number(src.estaturaCm);
+  const diasNum = Number(src.diasPorSemana);
+  return {
+    pesoKg: (Number.isFinite(pesoNum) && pesoNum >= 30 && pesoNum <= 250) ? pesoNum : "",
+    estaturaCm: (Number.isFinite(estNum) && estNum >= 120 && estNum <= 230) ? estNum : "",
+    contextura: ["ectomorfo", "mesomorfo", "endomorfo", "no_seguro"].includes(src.contextura)
+      ? src.contextura : "no_seguro",
+    objetivo: ["hipertrofia", "recomposicion", "definicion", "fuerza"].includes(src.objetivo)
+      ? src.objetivo : "hipertrofia",
+    diasPorSemana: (Number.isInteger(diasNum) && diasNum >= 3 && diasNum <= 6) ? diasNum : 6,
+    molestias: String(src.molestias || "").trim().slice(0, 140)
+  };
+}
+
+let userProfile = sanitizeUserProfile(safeReadJson(PROFILE_STORAGE_KEY, {}));
+let weekSchedule = { ...DEFAULT_WEEK_SCHEDULE, ...safeReadJson(SCHEDULE_STORAGE_KEY, {}) };
+let routineOverrides = safeReadJson(OVERRIDES_STORAGE_KEY, {});
+let sheetHistory = safeReadJson(HISTORY_CACHE_KEY, []).filter(r => r && typeof r === "object" && !Array.isArray(r));
+const pendingCoachActions = new Map();
+const MAX_PENDING_COACH_ACTIONS = 50;
+let nextCoachActionId = 1;
+
+function findExerciseById(exId) {
+  if (!exId) return null;
+  for (const bk of Object.keys(RUTINA)) {
+    const found = RUTINA[bk].ejercicios.find(e => e.id === exId);
+    if (found) return { blockKey: bk, ex: found };
+  }
+  return null;
+}
+
+function applyRoutineOverrides() {
+  if (!routineOverrides || typeof routineOverrides !== "object" || Array.isArray(routineOverrides)) return;
+  Object.keys(routineOverrides).forEach(exId => {
+    const found = findExerciseById(exId);
+    const ov = routineOverrides[exId];
+    if (!found || !ov || typeof ov !== "object") return;
+    if (typeof ov.nombre === "string" && ov.nombre.trim()) found.ex.nombre = ov.nombre.trim();
+    if (typeof ov.peso === "string" && ov.peso.trim()) {
+      found.ex.peso = ov.peso.trim();
+      const cfg = getExConfig(found.ex);
+      cfg.peso = ov.peso.trim();
+    }
+    if (Number.isFinite(Number(ov.series)) && Number(ov.series) >= 1 && Number(ov.series) <= 6) {
+      found.ex.series = Math.floor(Number(ov.series));
+    }
+    if (Number.isFinite(Number(ov.reps)) && Number(ov.reps) >= 4 && Number(ov.reps) <= 40) {
+      found.ex.reps = Math.floor(Number(ov.reps));
+    }
+  });
+}
+
+function renderDayTabLabels() {
+  const labels = { b1: "Bloque 1: Empuje", b2: "Bloque 2: Tracción", b3: "Bloque 3: Piernas" };
+  ["b1", "b2", "b3"].forEach(bk => {
+    const tab = document.getElementById("tab-" + bk);
+    if (!tab) return;
+    const days = ["1", "2", "3", "4", "5", "6", "0"]
+      .filter(d => weekSchedule[d] === bk)
+      .map(d => DAY_SHORT_NAMES[d]);
+    const dayStr = days.length > 0 ? days.join(" / ") : "SIN DÍA";
+    tab.innerHTML = `${escapeHtml(dayStr)}<span class="tab-sub">${escapeHtml(labels[bk])}</span>`;
+  });
+}
+
+function getProfileMetrics(profile = userProfile) {
+  const peso = Number(profile.pesoKg);
+  const estCm = Number(profile.estaturaCm);
+  if (!Number.isFinite(peso) || !Number.isFinite(estCm) || peso < 30 || estCm < 120) {
+    return { imc: null, categoria: "Sin datos" };
+  }
+  const m = estCm / 100;
+  const imc = Number((peso / (m * m)).toFixed(1));
+  let categoria = "Saludable";
+  if (imc < 18.5) categoria = "Bajo peso";
+  else if (imc >= 25 && imc < 30) categoria = "Sobrepeso";
+  else if (imc >= 30) categoria = "Obesidad";
+  return { imc, categoria };
+}
+
+function updateCoachProfileUI() {
+  const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val ?? ""; };
+  setVal("profPesoKg", userProfile.pesoKg);
+  setVal("profEstaturaCm", userProfile.estaturaCm);
+  setVal("profContextura", userProfile.contextura || "no_seguro");
+  setVal("profObjetivo", userProfile.objetivo || "hipertrofia");
+  setVal("profDias", String(userProfile.diasPorSemana || 6));
+  setVal("profMolestias", userProfile.molestias || "");
+  const badge = document.getElementById("coachBmiBadge");
+  if (badge) {
+    const { imc, categoria } = getProfileMetrics(userProfile);
+    badge.innerText = imc ? `IMC: ${imc} (${categoria})` : "Completa peso y estatura";
+  }
+}
+
+function toggleCoachProfilePanel() {
+  const panel = document.getElementById("coachProfilePanel");
+  if (!panel) return;
+  const isOpen = panel.style.display === "block";
+  panel.style.display = isOpen ? "none" : "block";
+  if (!isOpen) updateCoachProfileUI();
+}
+
+function saveUserProfile() {
+  const getVal = id => { const el = document.getElementById(id); return el ? el.value : ""; };
+  const rawPeso = getVal("profPesoKg");
+  const rawEst = getVal("profEstaturaCm");
+  const pesoNum = rawPeso === "" ? NaN : Number(rawPeso);
+  const estNum = rawEst === "" ? NaN : Number(rawEst);
+  const diasNum = Number(getVal("profDias"));
+  userProfile = sanitizeUserProfile({
+    pesoKg: (Number.isFinite(pesoNum) && pesoNum >= 30 && pesoNum <= 250) ? pesoNum : userProfile.pesoKg,
+    estaturaCm: (Number.isFinite(estNum) && estNum >= 120 && estNum <= 230) ? estNum : userProfile.estaturaCm,
+    contextura: getVal("profContextura"),
+    objetivo: getVal("profObjetivo"),
+    diasPorSemana: diasNum,
+    molestias: getVal("profMolestias")
+  });
+  try { localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile)); } catch (e) {}
+  updateCoachProfileUI();
+}
+
+function summarizeHistoryForCoach(rows = sheetHistory) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (list.length === 0) return { totalRegistros: 0, sesiones: 0, estancados: [], progresando: [] };
+  const datesSet = new Set();
+  const byEx = new Map();
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  list.forEach(r => {
+    if (!r || typeof r !== "object" || !r.ejercicio) return;
+    const dk = String(r.fecha || "").slice(0, 10);
+    if (!isoDateRe.test(dk)) return;
+    const exName = String(r.ejercicio);
+    datesSet.add(dk);
+    if (!byEx.has(exName)) byEx.set(exName, new Map());
+    const dateMap = byEx.get(exName);
+    const pesoNorm = String(r.peso || "").trim();
+    const repsVal = Number(r.reps) || 0;
+    if (!dateMap.has(dk)) {
+      dateMap.set(dk, { maxReps: repsVal, peso: pesoNorm, pesoKey: pesoNorm.toLowerCase() });
+    } else {
+      const slot = dateMap.get(dk);
+      if (repsVal > slot.maxReps) slot.maxReps = repsVal;
+      if (pesoNorm) {
+        slot.peso = pesoNorm;
+        slot.pesoKey = pesoNorm.toLowerCase();
+      }
+    }
+  });
+
+  const estancados = [];
+  const progresando = [];
+  byEx.forEach((dateMap, nombre) => {
+    const dates = Array.from(dateMap.keys()).sort();
+    if (dates.length < 3) return;
+    const recent = dates.slice(-3).map(d => dateMap.get(d));
+    const sameWeight = recent.every(x => x.pesoKey === recent[0].pesoKey);
+    const sameReps = recent.every(x => x.maxReps === recent[0].maxReps);
+    if (sameWeight && sameReps) {
+      estancados.push({ nombre, peso: recent[2].peso, reps: recent[2].maxReps, sesiones: dates.length });
+    } else if (recent[2].maxReps > recent[0].maxReps || recent[2].pesoKey !== recent[0].pesoKey) {
+      progresando.push({ nombre, peso: recent[2].peso, de: recent[0].maxReps, a: recent[2].maxReps });
+    }
+  });
+  return { totalRegistros: list.length, sesiones: datesSet.size, estancados, progresando };
+}
+
 function openCoachModal() {
   document.getElementById("coachModal").style.display = "flex";
+  updateCoachProfileUI();
 }
 
 function closeCoachModal() {
@@ -3423,24 +3716,177 @@ function escapeHtml(text) {
     .replace(/'/g, "&#39;");
 }
 
-function appendCoachChat(sender, text, allowBasicHtml = false) {
+function buildCoachActionsHtml(actions) {
+  if (!Array.isArray(actions) || actions.length === 0) return "";
+  return actions.slice(0, 5).map(act => {
+    if (!act || typeof act !== "object" || !["reprogramar_semana", "ajustar_config", "reemplazar_ejercicio"].includes(act.tipo)) {
+      return "";
+    }
+    const id = "cact_" + (nextCoachActionId++);
+    pendingCoachActions.set(id, act);
+    if (pendingCoachActions.size > MAX_PENDING_COACH_ACTIONS) {
+      const oldestKey = pendingCoachActions.keys().next().value;
+      pendingCoachActions.delete(oldestKey);
+    }
+    return `<div class="coach-action-card">` +
+      `<div style="font-weight:700; color:var(--primary);">${escapeHtml(act.etiqueta || "Acción sugerida")}</div>` +
+      `<div style="color:var(--muted); margin-top:2px;">${escapeHtml(act.descripcion || "")}</div>` +
+      `<button class="btn-apply-action" id="btn_${id}" onclick="applyCoachAction('${id}')">✅ Aplicar cambio</button>` +
+      `</div>`;
+  }).join("");
+}
+
+function applyCoachAction(actionId) {
+  const act = pendingCoachActions.get(actionId);
+  if (!act || act._applied) return false;
+  const btn = document.getElementById("btn_" + actionId);
+  let applied = false;
+
+  if (act.tipo === "reprogramar_semana" && act.schedule && typeof act.schedule === "object" && !Array.isArray(act.schedule)) {
+    const allowed = new Set(["b1", "b2", "b3", "descanso"]);
+    const nextSched = { ...weekSchedule };
+    ["0", "1", "2", "3", "4", "5", "6"].forEach(d => {
+      if (allowed.has(act.schedule[d])) nextSched[d] = act.schedule[d];
+    });
+    weekSchedule = nextSched;
+    try { localStorage.setItem(SCHEDULE_STORAGE_KEY, JSON.stringify(weekSchedule)); } catch (e) {}
+    renderDayTabLabels();
+    applied = true;
+  } else if (act.tipo === "ajustar_config" && ALLOWED_COACH_CONFIG_FIELDS.has(act.campo)) {
+    const found = findExerciseById(act.idEjercicio);
+    if (found) {
+      const cfg = getExConfig(found.ex);
+      let val = act.valor;
+      if (act.campo === "peso") {
+        val = String(val || "").trim().slice(0, 80);
+        if (!val) return false;
+      } else {
+        const num = Number(val);
+        if (!Number.isFinite(num)) return false;
+        if (act.campo === "segPorRep") val = Math.max(1.2, Math.min(6.0, Number(num.toFixed(1))));
+        else if (act.campo === "prepSeg") val = Math.max(3, Math.min(30, Math.round(num)));
+        else val = Math.max(5, Math.min(180, Math.round(num)));
+      }
+      const prevVal = Number(cfg[act.campo]) || 0;
+      cfg[act.campo] = val;
+      try { localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs)); } catch (e) {}
+
+      // Sincronizar timer vivo si el cambio afecta al ejercicio activo actualmente descansando
+      if (getActiveEx() && getActiveEx().id === found.ex.id) {
+        if (act.campo === "descansoSerie" && stage === "REST_SET") {
+          accrueRestSeconds();
+          restTargetEndTime = Date.now() + val * 1000;
+          localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+          restRemainingSeconds = val;
+          lastRestCountedAt = Date.now();
+        } else if (act.campo === "descansoArmado" && stage === "REST_AFTER_SETUP") {
+          accrueRestSeconds();
+          restTargetEndTime = Date.now() + val * 1000;
+          localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+          restRemainingSeconds = val;
+          lastRestCountedAt = Date.now();
+        } else if ((act.campo === "descansoParte" && stage === "REST_PART") || (act.campo === "descansoCalentamiento" && stage === "WARMUP_REST")) {
+          accrueRestSeconds();
+          const baseTarget = restTargetEndTime || Date.now();
+          restTargetEndTime = Math.max(Date.now(), baseTarget + (val - prevVal) * 1000);
+          localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
+          const rem = Math.max(0, Math.ceil((restTargetEndTime - Date.now()) / 1000));
+          if (stage === "WARMUP_REST") warmupRestRemainingSeconds = rem;
+          else restRemainingSeconds = rem;
+        }
+      }
+
+      if (act.campo !== "descansoCalentamiento" && act.campo !== "descansoParte") {
+        sendToSheets({
+          accion: "guardar_config",
+          idEjercicio: found.ex.id,
+          nombre: found.ex.nombre,
+          peso: cfg.peso,
+          descansoSerie: cfg.descansoSerie,
+          descansoArmado: cfg.descansoArmado,
+          prepSeg: cfg.prepSeg,
+          segPorRep: cfg.segPorRep
+        });
+      }
+      renderAll();
+      applied = true;
+    }
+  } else if (act.tipo === "reemplazar_ejercicio") {
+    const found = findExerciseById(act.idEjercicio);
+    if (found) {
+      const ov = { ...(routineOverrides[found.ex.id] || {}) };
+      if (typeof act.nuevoNombre === "string" && act.nuevoNombre.trim()) {
+        ov.nombre = act.nuevoNombre.trim().slice(0, 120);
+        found.ex.nombre = ov.nombre;
+      }
+      if (typeof act.nuevoPeso === "string" && act.nuevoPeso.trim()) {
+        ov.peso = act.nuevoPeso.trim().slice(0, 80);
+        found.ex.peso = ov.peso;
+        const cfg = getExConfig(found.ex);
+        cfg.peso = ov.peso;
+        try { localStorage.setItem("gym_configs_v1", JSON.stringify(savedConfigs)); } catch (e) {}
+        sendToSheets({
+          accion: "guardar_config",
+          idEjercicio: found.ex.id,
+          nombre: found.ex.nombre,
+          peso: cfg.peso,
+          descansoSerie: cfg.descansoSerie,
+          descansoArmado: cfg.descansoArmado,
+          prepSeg: cfg.prepSeg,
+          segPorRep: cfg.segPorRep
+        });
+      }
+      if (Number.isFinite(Number(act.nuevasSeries)) && Number(act.nuevasSeries) >= 1 && Number(act.nuevasSeries) <= 6) {
+        ov.series = Math.floor(Number(act.nuevasSeries));
+        found.ex.series = ov.series;
+        if (exerciseProgress[found.ex.id] && exerciseProgress[found.ex.id].currentSet > found.ex.series) {
+          exerciseProgress[found.ex.id].currentSet = found.ex.series;
+        }
+        if (getActiveEx() && getActiveEx().id === found.ex.id && currentSet > found.ex.series) {
+          currentSet = found.ex.series;
+        }
+      }
+      if (Number.isFinite(Number(act.nuevasReps)) && Number(act.nuevasReps) >= 4 && Number(act.nuevasReps) <= 40) {
+        ov.reps = Math.floor(Number(act.nuevasReps));
+        found.ex.reps = ov.reps;
+      }
+      routineOverrides[found.ex.id] = ov;
+      try { localStorage.setItem(OVERRIDES_STORAGE_KEY, JSON.stringify(routineOverrides)); } catch (e) {}
+      renderAll();
+      applied = true;
+    }
+  }
+
+  if (applied) {
+    act._applied = true;
+    pendingCoachActions.delete(actionId);
+    triggerHaptic("notification", "success");
+    if (btn) {
+      btn.disabled = true;
+      btn.innerText = "✓ Aplicado";
+    }
+  }
+  return applied;
+}
+
+function appendCoachChat(sender, text, allowBasicHtml = false, actions = []) {
   const container = document.getElementById("coachChatContainer");
   const msgDiv = document.createElement("div");
   const msgId = "cmsg_" + Date.now() + "_" + Math.floor(Math.random()*1000);
   msgDiv.id = msgId;
   msgDiv.className = sender === "user" ? "coach-msg-user" : "coach-msg-bot";
   const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
-  msgDiv.innerHTML = safeText.replace(/\n/g, "<br>");
+  msgDiv.innerHTML = safeText.replace(/\n/g, "<br>") + buildCoachActionsHtml(actions);
   container.appendChild(msgDiv);
   container.scrollTop = container.scrollHeight;
   return msgId;
 }
 
-function updateCoachChat(msgId, text, allowBasicHtml = false) {
+function updateCoachChat(msgId, text, allowBasicHtml = false, actions = []) {
   const el = document.getElementById(msgId);
   if (el) {
     const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
-    el.innerHTML = safeText.replace(/\n/g, "<br>");
+    el.innerHTML = safeText.replace(/\n/g, "<br>") + buildCoachActionsHtml(actions);
     const container = document.getElementById("coachChatContainer");
     if (container) container.scrollTop = container.scrollHeight;
   }
@@ -3453,131 +3899,279 @@ async function sendCoachMessage(overrideText = null) {
   if (!overrideText) inputEl.value = "";
 
   appendCoachChat("user", query);
-  const typingId = appendCoachChat("assistant", "🤔 <i>Analizando tu rutina, equipamiento y datos...</i>", true);
+  const typingId = appendCoachChat("assistant", "🤔 <i>Analizando tu contextura, rutina e historial...</i>", true);
 
   try {
     const result = await queryCoachIntelligence(query);
     if (result && typeof result === "object" && "html" in result) {
-      updateCoachChat(typingId, result.html, true);
+      updateCoachChat(typingId, result.html, true, result.actions || []);
+    } else if (result && typeof result === "object" && "text" in result) {
+      updateCoachChat(typingId, result.text, false, result.actions || []);
     } else {
-      updateCoachChat(typingId, result, false);
+      updateCoachChat(typingId, String(result || ""), false);
     }
   } catch (e) {
     updateCoachChat(typingId, "Error al consultar: " + e.message, false);
   }
 }
 
-async function queryCoachIntelligence(userMsg) {
-  const apiKey = localStorage.getItem("gym_gemini_api_key") || "";
-  const ex = getActiveEx();
-  const currentBlock = RUTINA[currentBlockKey];
-
-  const systemContext = `Eres el Entrenador Personal Inteligente en Casa del usuario.
-Equipamiento del usuario y entorno:
-- Entrena 100% en CASA, SIN BANCA de gimnasio. Para el pecho usa el suelo/colchoneta (press en puente de glúteos), y para fondos/flexiones usa una silla común, sofá o el suelo.
-- 1 Barra larga que pesa aprox 5 kg sola. Se arma con 10 kg (5 kg por lado) para ejecutar siempre 2 series de calentamiento guiadas (Activación y Aproximación), y hasta 20 kg y 24 kg para trabajo pesado.
-- 2 mancuernas de 7 kg cada una. Cuando se juntan los discos en una sola barra corta, forman 1 mancuerna de 14 kg.
-Rutina actual del usuario dividida en 3 bloques:
-- Bloque 1 (Lunes y Jueves - Empuje): Compuesto Remo vertical + Press militar (Barra 24kg), Press de pecho en puente en suelo (2 Mancuernas 7kg), Press hexagonal en puente en suelo (2 Mancuernas 7kg), Flexiones inclinadas en silla/suelo (corporal), Extensión tras nuca copa (1 Mancuerna 14kg), Fondos en silla/sofá (corporal).
-- Bloque 2 (Martes y Viernes - Tracción): Curl de bíceps (Barra 24kg), Curl inverso (Barra 20kg), Curl alterno de bíceps con mancuernas (2 Mancuernas 7kg = 14kg total), Encogimientos (Barra 24kg), Superserie hombros: laterales + frontales + vuelos (2 Mancuernas 7kg).
-- Bloque 3 (Miércoles y Sábado - Piernas/Core): Compuesto cargada + press unilateral (1 Mancuerna 14kg), Sentadilla (Barra 24kg), Zancadas (2 Mancuernas 7kg), Elevación pantorrilla (Barra 24kg), Leñador (1 Mancuerna 14kg), Superserie giros rusos + plancha lateral.
-Estado de la sesión hoy:
-- Bloque seleccionado: ${currentBlock.titulo}
-- Ejercicio actual: ${ex ? ex.nombre : "Inicio"}
-- Tiempo en series: ${formatMMSS(totalWorkSec)}
-- Tiempo armando pesas: ${formatMMSS(totalSetupSec)}
-- Tiempo en descansos: ${formatMMSS(totalRestSec)}
-
-Responde de forma concisa, motivadora, empática y práctica en español. Si el usuario reporta dolor físico o molestia, dale alternativas seguras adaptadas a sus mancuernas o barra ligera. Si pide cambiar días, reprograma su semana cuidando que haya 48h de descanso entre grupos musculares. Si pregunta por sus tiempos, analiza sus métricas actuales.`;
-
-  if (apiKey) {
-    try {
-      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            { role: "user", parts: [{ text: systemContext + "\n\nPregunta del usuario:\n" + userMsg }] }
-          ]
-        })
-      });
-      const data = await res.json();
-      if (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts[0]) {
-        return data.candidates[0].content.parts[0].text;
-      }
-    } catch (e) {
-      console.warn("Fallo llamada a Gemini API, usando motor kinesiologico local:", e);
+async function callRemoteCoachAgent(userMsg) {
+  if (!gasUrl) return null;
+  const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 22000) : null;
+  try {
+    const ex = getActiveEx();
+    const { imc, categoria } = getProfileMetrics(userProfile);
+    const res = await fetch(gasUrl, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      signal: controller ? controller.signal : undefined,
+      body: JSON.stringify({
+        accion: "coach_agent",
+        pregunta: userMsg,
+        perfil: { ...userProfile, imc, categoria },
+        horario: weekSchedule,
+        rutina: Object.keys(RUTINA).reduce((acc, bk) => {
+          acc[bk] = RUTINA[bk].ejercicios.map(e => ({
+            id: e.id, nombre: e.nombre, peso: getExConfig(e).peso,
+            series: e.series, reps: e.reps,
+            descansoSerie: getExConfig(e).descansoSerie
+          }));
+          return acc;
+        }, {}),
+        sesionHoy: {
+          bloque: RUTINA[currentBlockKey].titulo,
+          ejercicioActual: ex ? ex.nombre : "Inicio",
+          tiempoSeries: formatMMSS(totalWorkSec),
+          tiempoArmado: formatMMSS(totalSetupSec),
+          tiempoDescanso: formatMMSS(totalRestSec)
+        }
+      })
+    });
+    if (!res.ok) {
+      console.warn("Coach remoto HTTP:", res.status);
+      return null;
     }
+    const data = await res.json();
+    if (data && data.status === "ok" && typeof data.mensaje === "string") {
+      return { text: data.mensaje, actions: Array.isArray(data.acciones) ? data.acciones : [] };
+    }
+    if (data && data.status && data.status !== "ok") {
+      console.warn("Coach remoto estado:", data.status, data.message || "");
+    }
+    return null;
+  } catch (e) {
+    console.warn("Coach remoto no disponible, usando motor local:", e);
+    return null;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
+}
 
-  // Motor Inteligente Local Especializado
+function runLocalAgenticCoach(userMsg) {
   const q = userMsg.toLowerCase();
+  const { imc, categoria } = getProfileMetrics(userProfile);
+  const hist = summarizeHistoryForCoach(sheetHistory);
 
-  // 0. Preguntas sobre calentamiento y aproximación
+  // 0. Calentamiento
   if (q.includes("calentamiento") || q.includes("calentar") || q.includes("caliento") || q.includes("aproximacion") || q.includes("aproximar")) {
-    return { html: `🔥 <b>Protocolo Oficial de los 2 Calentamientos con Barra 10 kg:</b><br><br>` +
-      `Antes de tus series de 20 kg y 24 kg, la app te guía en <b>2 series obligatorias de calentamiento</b>:<br>` +
-      `1️⃣ <b>Calentamiento 1/2 (Activación y Movilidad):</b> 10 repeticiones fluidas con la barra ligera de 10 kg para bombear líquido sinovial y calentar tendones.<br>` +
-      `2️⃣ <b>Calentamiento 2/2 (Aproximación Neuromuscular):</b> 10 repeticiones con la barra de 10 kg afianzando el rango completo de movimiento y técnica.<br><br>` +
-      `⏱️ El descanso entre calentamientos y el descanso posterior para armar tus pesas son configurables en cada ejercicio desde la app.` };
+    return {
+      html: `🔥 <b>Protocolo Oficial de los 2 Calentamientos con Barra 10 kg:</b><br><br>` +
+        `1️⃣ <b>Activación y Movilidad:</b> 10 reps suaves con barra ligera de 10 kg.<br>` +
+        `2️⃣ <b>Aproximación Neuromuscular:</b> 10 reps con barra de 10 kg afianzando técnica.<br><br>` +
+        `⏱️ El descanso entre calentamientos y el post-calentamiento para armar tus pesas son configurables en cada ejercicio desde la app.`,
+      actions: []
+    };
   }
 
-  // 1. Dolor en hombro / deltoides / manguito
+  // 1. Dolor en hombro
   if (q.includes("hombro") || q.includes("manguito") || q.includes("rotador") || q.includes("clavicula")) {
-    return { html: `🩺 <b>Adaptación para Dolor de Hombro:</b><br><br>` +
-      `1. <b>En Remo Vertical + Press Militar (b1_e1):</b> No subas los codos por encima de la línea del hombro en el remo para evitar pinzamiento. Si el press militar molesta, bájale a la <b>Barra de 10 kg</b> o usa tus <b>2 Mancuernas de 7 kg con agarre neutro</b> (palmas enfrentadas).<br>` +
-      `2. <b>Press en Suelo (b1_e2 y b1_e3):</b> Mantén los codos pegados a 45° del cuerpo (no abiertos en cruz).<br>` +
-      `3. <b>Elevaciones Laterales (b2_e5):</b> Inclina levemente el torso hacia adelante y eleva en el plano escapular (30° hacia adelante), no totalmente lateral.` };
+    return {
+      html: `🩺 <b>Adaptación para Dolor de Hombro:</b><br><br>` +
+        `1. En <b>Remo + Press Militar (b1_e1)</b> evita subir codos sobre el hombro; mejor usar <b>2 mancuernas de 7 kg en agarre neutro</b>.<br>` +
+        `2. En <b>Press en Suelo (b1_e2/b1_e3)</b> mantén codos a 45°.<br><br>Puedes aplicar el cambio seguro directo desde aquí:`,
+      actions: [{
+        tipo: "reemplazar_ejercicio",
+        etiqueta: "Cambiar b1_e1 a Press Neutro 2x7 kg",
+        descripcion: "Menor pinzamiento de hombro manteniendo trabajo de empuje",
+        idEjercicio: "b1_e1",
+        nuevoNombre: "Press de Hombros Agarre Neutro con Mancuernas",
+        nuevoPeso: "2 Mancuernas de 7 kg"
+      }]
+    };
   }
 
-  // 2. Dolor en rodilla / pierna / menisco
+  // 2. Dolor en rodilla
   if (q.includes("rodilla") || q.includes("menisco") || q.includes("patelar") || q.includes("cuadriceps")) {
-    return { html: `🩺 <b>Adaptación para Dolor de Rodilla:</b><br><br>` +
-      `1. <b>Sentadilla (b3_e2):</b> Reduce de 24 kg a la <b>Barra de 10 kg</b> o haz la sentadilla hacia un banco/silla (Box Squat) para limitar la flexión a 90° sin impacto rotuliano.<br>` +
-      `2. <b>Zancadas (b3_e3):</b> Hazlas <b>hacia atrás (zancada reversa)</b> en vez de hacia adelante. La zancada hacia atrás reduce en un 60% la presión sobre el tendón rotuliano.<br>` +
-      `3. Si persiste molestia aguda, enfócate hoy en <b>Puente de Glúteos y Pantorrillas</b> que no cargan la articulación.` };
+    return {
+      html: `🩺 <b>Adaptación para Dolor de Rodilla:</b><br><br>` +
+        `1. Cambia <b>Zancadas hacia adelante (b3_e3)</b> por <b>Zancada Reversa</b> (reduce presión rotuliana).<br>` +
+        `2. En <b>Sentadilla (b3_e2)</b> baja a <b>Barra 10 kg</b> o haz Box Squat en silla.`,
+      actions: [
+        {
+          tipo: "reemplazar_ejercicio",
+          etiqueta: "Cambiar b3_e3 a Zancada Reversa",
+          descripcion: "Reduce impacto en el tendón rotuliano",
+          idEjercicio: "b3_e3",
+          nuevoNombre: "Zancadas hacia atrás (Reversa) con Mancuernas",
+          nuevoPeso: "2 Mancuernas de 7 kg"
+        },
+        {
+          tipo: "ajustar_config",
+          etiqueta: "Bajar Sentadilla (b3_e2) a Barra 10 kg",
+          descripcion: "Carga ligera mientras cede la molestia",
+          idEjercicio: "b3_e2",
+          campo: "peso",
+          valor: "Barra 10 kg"
+        }
+      ]
+    };
   }
 
-  // 3. Dolor lumbar / espalda
+  // 3. Dolor lumbar
   if (q.includes("espalda") || q.includes("lumbar") || q.includes("columna")) {
-    return { html: `🩺 <b>Protección Lumbar y Espalda:</b><br><br>` +
-      `1. <b>Activación de Core:</b> En sentadillas y remo, respira diafragmático y bloquea el abdomen antes de cada repetición.<br>` +
-      `2. <b>Leñador con Mancuerna (b3_e5):</b> Gira pivotando la punta del pie trasero y con la cadera; nunca gires forzando la cintura.<br>` +
-      `3. <b>Extensión de Tríceps tras nuca (b1_e5):</b> Apoya la espalda firmemente contra una pared o respaldo para no arquear la columna baja con los 14 kg.` };
+    return {
+      html: `🩺 <b>Protección Lumbar y Espalda:</b><br><br>` +
+        `1. Activa el core antes de cada rep en sentadillas y remo.<br>` +
+        `2. En <b>Leñador (b3_e5)</b> pivota cadera y pie trasero.<br>` +
+        `3. Apoya la espalda en pared/silla en extensión de tríceps (b1_e5).`,
+      actions: [{
+        tipo: "ajustar_config",
+        etiqueta: "Subir preparación Sentadilla a 15s",
+        descripcion: "Más tiempo para respiración y braceo abdominal",
+        idEjercicio: "b3_e2",
+        campo: "prepSeg",
+        valor: 15
+      }]
+    };
   }
 
-  // 4. Reprogramación de días / No entrenar hoy
-  if (q.includes("no haré") || q.includes("no puedo") || q.includes("cambiar") || q.includes("dia") || q.includes("mañana") || q.includes("tiempo")) {
-    if (q.includes("dia") || q.includes("no puedo") || q.includes("no haré") || q.includes("semana") || q.includes("cambiar")) {
-      return { html: `📅 <b>Estrategia de Reprogramación Semanal:</b><br><br>` +
-        `• <b>Estructura base:</b> Bloque 1 (Lun/Jue - Empuje), Bloque 2 (Mar/Vie - Tracción), Bloque 3 (Mié/Sáb - Piernas).<br>` +
-        `• <b>Si no puedes entrenar hoy:</b> Descansa hoy sin culpa. Mañana retomas el bloque correspondiente. La regla clave es dejar <b>al menos 24 a 48h</b> entre entrenamientos del mismo grupo muscular.<br>` +
-        `• <b>Si sientes el tren superior agotado:</b> Salta hoy al <b>Bloque 3 (Piernas y Oblicuos)</b> tocando la pestaña superior.` };
+  // 4. Progreso / Historial de Google Sheets
+  if (q.includes("progreso") || q.includes("historial") || q.includes("sheets") || q.includes("estanca")) {
+    if (hist.totalRegistros === 0) {
+      return {
+        html: `📈 <b>Aún no hay historial sincronizado de Sheets.</b><br>Toca el indicador de <b>Sheets</b> arriba para traer tus registros recientes de <code>Historial_Entrenos</code> y detectar estancamientos o mejoras.`,
+        actions: []
+      };
     }
+    const actions = [];
+    let body = `📈 <b>Análisis de tu Historial (${hist.totalRegistros} series en ${hist.sesiones} sesiones):</b><br><br>`;
+    if (hist.progresando.length > 0) {
+      body += `✅ <b>En progreso:</b><br>` + hist.progresando.slice(0, 3).map(p => `• ${escapeHtml(p.nombre)}: ${p.de} → <b>${p.a} reps</b> (${escapeHtml(p.peso)})`).join("<br>") + "<br><br>";
+    }
+    if (hist.estancados.length > 0) {
+      body += `⚠️ <b>Estancados (3 sesiones iguales):</b><br>` + hist.estancados.slice(0, 3).map(s => `• ${escapeHtml(s.nombre)}: ${s.reps}r con ${escapeHtml(s.peso)}`).join("<br>") + "<br><br>💡 Sugerencia: aumenta +2 reps o ralentiza la excéntrica a 3.2s/rep.";
+      let match = null;
+      for (const bk of Object.keys(RUTINA)) {
+        const found = RUTINA[bk].ejercicios.find(e => e.nombre === hist.estancados[0].nombre);
+        if (found) { match = found; break; }
+      }
+      if (match) {
+        const nextReps = Math.max(4, Math.min(40, (Number(hist.estancados[0].reps) || 8) + 2));
+        actions.push({
+          tipo: "reemplazar_ejercicio",
+          etiqueta: `Sobrecarga: ${nextReps} reps en ${match.id}`,
+          descripcion: `${hist.estancados[0].reps} → ${nextReps} reps`,
+          idEjercicio: match.id,
+          nuevasReps: nextReps
+        });
+      }
+    } else if (hist.progresando.length === 0) {
+      body += `Todavía no hay ejercicios con 3 fechas distintas para detectar estancamiento. Sigue registrando tus sesiones.`;
+    }
+    return { html: body, actions };
   }
 
-  // 5. Análisis de tiempos y métricas
-  if (q.includes("demoro") || q.includes("tiempo") || q.includes("mejorar") || q.includes("analiza") || q.includes("descanso")) {
+  // 5. Reprogramación semanal
+  if (q.includes("reprogram") || q.includes("no haré") || q.includes("no puedo") || q.includes("horario") || /\b[3-6]\s*d[ií]as?\b/.test(q) || q.includes("semana")) {
+    const dayMatch = q.match(/\b([3-6])\s*d[ií]as?\b/);
+    const dias = dayMatch ? Number(dayMatch[1]) : (Number(userProfile.diasPorSemana) || 6);
+    let sched = { "0": "descanso", "1": "b1", "2": "b2", "3": "b3", "4": "b1", "5": "b2", "6": "b3" };
+    let desc = "6 días (Lun/Jue B1, Mar/Vie B2, Mié/Sáb B3, Dom descanso)";
+    if (dias === 3) {
+      sched = { "0": "descanso", "1": "b1", "2": "descanso", "3": "b2", "4": "descanso", "5": "b3", "6": "descanso" };
+      desc = "3 días (Lun B1, Mié B2, Vie B3 — 48h+ de recuperación)";
+    } else if (dias === 4) {
+      sched = { "0": "descanso", "1": "b1", "2": "b2", "3": "descanso", "4": "b3", "5": "descanso", "6": "b1" };
+      desc = "4 días (Lun B1, Mar B2, Jue B3, Sáb B1)";
+    } else if (dias === 5) {
+      sched = { "0": "descanso", "1": "b1", "2": "b2", "3": "b3", "4": "descanso", "5": "b1", "6": "b2" };
+      desc = "5 días (Lun B1, Mar B2, Mié B3, Vie B1, Sáb B2)";
+    }
+    return {
+      html: `📅 <b>Propuesta de Reprogramación Semanal:</b><br><br>• Plan recomendado: <b>${escapeHtml(desc)}</b><br>• Respeta al menos 48h entre sesiones del mismo grupo muscular.<br>Toca abajo para actualizar las pestañas automáticamente:`,
+      actions: [{
+        tipo: "reprogramar_semana",
+        etiqueta: `Aplicar horario de ${dias} días/sem`,
+        descripcion: desc,
+        schedule: sched
+      }]
+    };
+  }
+
+  // 6. Análisis de tiempos
+  if (q.includes("demoro") || q.includes("tiempo") || q.includes("mejorar") || q.includes("analiza tus tiempos") || q.includes("mis tiempos") || q.includes("descanso")) {
     const totalSessionSec = totalWorkSec + totalSetupSec + totalRestSec;
     const workPct = totalSessionSec > 0 ? Math.round((totalWorkSec / totalSessionSec) * 100) : 0;
     const restPct = totalSessionSec > 0 ? Math.round((totalRestSec / totalSessionSec) * 100) : 0;
     const setupPct = totalSessionSec > 0 ? Math.round((totalSetupSec / totalSessionSec) * 100) : 0;
-
-    return { html: `📊 <b>Análisis de tus Tiempos de Entrenamiento:</b><br><br>` +
-      `• 🟢 <b>Tiempo efectivo bajo tensión:</b> ${formatMMSS(totalWorkSec)} (${workPct}% de la sesión)<br>` +
-      `• 🟠 <b>Tiempo armando pesas:</b> ${formatMMSS(totalSetupSec)} (${setupPct}%)<br>` +
-      `• 🔵 <b>Tiempo en descanso:</b> ${formatMMSS(totalRestSec)} (${restPct}%)<br><br>` +
-      `💡 <b>Diagnóstico y Consejos:</b><br>` +
-      `1. Mantén tus descansos entre series en <b>60 segundos</b> para hipertrofia, y hasta <b>90 segundos</b> en ejercicios pesados como la sentadilla.<br>` +
-      `2. Deja tus discos de 5 kg y mancuernas de 7 kg cerca de la colchoneta para que el armado no tome más de 30-40 segundos.<br>` +
-      `3. Tu ritmo base por repetición está calibrado para estimular la fase excéntrica y maximizar la ganancia muscular.` };
+    const actions = [];
+    const activeEx = getActiveEx();
+    if (setupPct > 25 && totalSessionSec >= 120 && activeEx) {
+      actions.push({
+        tipo: "ajustar_config",
+        etiqueta: "Reducir descanso post-armado a 15s",
+        descripcion: `El armado ocupa ${setupPct}% de tu sesión`,
+        idEjercicio: activeEx.id,
+        campo: "descansoArmado",
+        valor: 15
+      });
+    }
+    return {
+      html: `📊 <b>Análisis de tus Tiempos de Hoy:</b><br><br>` +
+        `• 🟢 <b>En serie (fuerza):</b> ${formatMMSS(totalWorkSec)} (${workPct}%)<br>` +
+        `• 🟠 <b>Armando pesas:</b> ${formatMMSS(totalSetupSec)} (${setupPct}%)<br>` +
+        `• 🔵 <b>Descansando:</b> ${formatMMSS(totalRestSec)} (${restPct}%)<br><br>` +
+        `${setupPct > 25 ? "💡 El armado supera el 25%: ten los discos cerca para no enfriarte." : "💡 Buena relación entre fuerza, armado y descanso."}`,
+      actions
+    };
   }
 
-  // Respuesta general personalizada
-  return { html: `💪 <b>Recomendación de tu Entrenador:</b><br><br>` +
-    `Entendido: "${escapeHtml(userMsg)}".<br><br>` +
-    `Recuerda que en tu rutina casera tienes disponible la <b>Barra de 10 kg para calentar</b> articulaciones antes de saltar a 24 kg, y tus <b>2 Mancuernas de 7 kg</b> para ejercicios unilaterales y press de pecho seguro en el suelo.<br><br>` +
-    `¿Quieres consultar sobre algún ejercicio en específico o ajustar los descansos?` };
+  // 7. Contextura / perfil / IMC / recomendaciones generales
+  if (q.includes("contextura") || q.includes("perfil") || q.includes("imc") || q.includes("peso corporal") || q.includes("objetivo") || q.includes("recomiend")) {
+    const actions = [];
+    const ctxTxt = imc ? `IMC <b>${imc} (${escapeHtml(categoria)})</b>` : "sin peso/estatura registrados aún (toca <b>👤 Perfil</b> arriba para calcular tu IMC)";
+    let rec = "";
+    if (userProfile.objetivo === "definicion" || categoria === "Sobrepeso" || categoria === "Obesidad") {
+      rec = `• Para <b>${escapeHtml(userProfile.objetivo)}</b> con tu equipo en casa: prioriza descansos cortos (<b>45s</b>) para mantener alta densidad metabólica y mayor gasto calórico.<br>• Mantén la técnica controlada en sentadilla, zancadas y flexiones.`;
+      actions.push({ tipo: "ajustar_config", etiqueta: "Ajustar Sentadilla a 45s de descanso", descripcion: "Aumenta densidad metabólica en b3_e2", idEjercicio: "b3_e2", campo: "descansoSerie", valor: 45 });
+      actions.push({ tipo: "ajustar_config", etiqueta: "Ajustar Press Suelo a 45s de descanso", descripcion: "Mayor gasto calórico en b1_e2", idEjercicio: "b1_e2", campo: "descansoSerie", valor: 45 });
+    } else if (userProfile.objetivo === "fuerza") {
+      rec = `• Para <b>fuerza</b> con barra hasta 24 kg: alarga descansos en compuestos (<b>90s</b>) y baja ligeramente el ritmo excéntrico controlado.`;
+      actions.push({ tipo: "ajustar_config", etiqueta: "Subir descanso Sentadilla a 90s", descripcion: "Mejor recuperación neural en b3_e2", idEjercicio: "b3_e2", campo: "descansoSerie", valor: 90 });
+      actions.push({ tipo: "ajustar_config", etiqueta: "Subir descanso Remo+Press a 90s", descripcion: "Mayor calidad en b1_e1", idEjercicio: "b1_e1", campo: "descansoSerie", valor: 90 });
+    } else {
+      rec = `• Para <b>${escapeHtml(userProfile.objetivo)}</b> (${escapeHtml(userProfile.contextura)}): prioriza <b>60s</b> de descanso y cadencia controlada de <b>3.0s/rep</b> para maximizar tensión mecánica.`;
+      actions.push({ tipo: "ajustar_config", etiqueta: "Ajustar cadencia Press Suelo a 3.0s/rep", descripcion: "Más tiempo bajo tensión en b1_e2", idEjercicio: "b1_e2", campo: "segPorRep", valor: 3.0 });
+    }
+    return {
+      html: `🧬 <b>Análisis de tu Contextura (modo local):</b><br>• Estado: ${ctxTxt}<br>• Biotipo: <b>${escapeHtml(userProfile.contextura)}</b> | Objetivo: <b>${escapeHtml(userProfile.objetivo)}</b> | Días: <b>${escapeHtml(userProfile.diasPorSemana)}/sem</b><br>${userProfile.molestias ? `• Molestias declaradas: <b>${escapeHtml(userProfile.molestias)}</b><br>` : ""}<br>${rec}`,
+      actions
+    };
+  }
+
+  return {
+    html: `💪 <b>Coach Agéntico (modo local):</b><br><br>` +
+      `Entendido: "${escapeHtml(userMsg)}".<br><br>` +
+      `Prueba pedirme: <b>"analiza mi contextura"</b>, <b>"mi progreso"</b>, <b>"reprograma mi semana a 4 días"</b>, <b>"me duele la rodilla"</b> o <b>"mis tiempos"</b>.`,
+    actions: []
+  };
+}
+
+async function queryCoachIntelligence(userMsg) {
+  const remote = await callRemoteCoachAgent(userMsg);
+  if (remote) return remote;
+  return runLocalAgenticCoach(userMsg);
 }
 
 </script>
