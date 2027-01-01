@@ -844,6 +844,49 @@
       padding: 6px 8px;
       font-size: 0.8rem;
     }
+
+    .coach-media-bar {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 6px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    .coach-media-preview {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid rgba(243, 156, 18, 0.35);
+      border-radius: 6px;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      font-size: 0.78rem;
+      color: var(--primary-dim);
+    }
+
+    .coach-media-preview img {
+      width: 44px;
+      height: 44px;
+      object-fit: cover;
+      border-radius: 4px;
+    }
+
+    .btn-coach-media.recording {
+      border-color: var(--red);
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.16);
+    }
+
+    .coach-msg-thumb {
+      display: block;
+      max-width: 180px;
+      max-height: 180px;
+      border-radius: 4px;
+      margin-bottom: 6px;
+      object-fit: cover;
+    }
   </style>
 </head>
 <body>
@@ -1165,8 +1208,23 @@
         </div>
       </div>
 
+      <div id="coachMediaPreview" class="coach-media-preview"></div>
+
+      <div class="coach-media-bar">
+        <button class="btn-arrow btn-coach-media" id="btnCoachDictate" onclick="toggleCoachDictation()" title="Hablar y transcribir a texto">🎙️ Dictar</button>
+        <button class="btn-arrow btn-coach-media" id="btnCoachAudio" onclick="toggleCoachAudioRecord()" title="Grabar nota de voz para el Coach">🔊 Audio</button>
+        <label class="btn-arrow btn-coach-media" style="cursor:pointer;" title="Subir o tomar foto">
+          📷 Foto
+          <input type="file" id="coachPhotoInput" accept="image/*" style="display:none;" onchange="handleCoachPhotoSelected(event)" />
+        </label>
+        <label class="btn-arrow btn-coach-media" style="cursor:pointer;" title="Adjuntar archivo de audio">
+          📎 Clip
+          <input type="file" id="coachAudioInput" accept="audio/*" style="display:none;" onchange="handleCoachAudioFileSelected(event)" />
+        </label>
+      </div>
+
       <div style="display:flex; gap:6px;">
-        <input type="text" id="coachInputText" class="input-text" placeholder="Escribe tu consulta..." style="margin:0; flex:1;" onkeydown="if(event.key==='Enter') sendCoachMessage()" />
+        <input type="text" id="coachInputText" class="input-text" placeholder="Escribe, dicta o envía foto/audio..." style="margin:0; flex:1;" onkeydown="if(event.key==='Enter') sendCoachMessage()" />
         <button class="btn-giant btn-yellow" style="width:auto; padding:0 14px; min-height:44px;" onclick="sendCoachMessage()">Enviar</button>
       </div>
     </div>
@@ -1820,9 +1878,11 @@ if ("speechSynthesis" in window) {
   window.speechSynthesis.onvoiceschanged = () => { cachedVoice = null; getSpanishVoice(); };
 }
 
-function speak(text) {
-  if (!voiceEnabled || !("speechSynthesis" in window)) return;
+function speak(text, opts = {}) {
+  const force = Boolean(opts && opts.force);
+  if ((!voiceEnabled && !force) || !("speechSynthesis" in window)) return;
   try {
+    if (force) window.speechSynthesis.cancel();
     if (window.speechSynthesis.paused) {
       window.speechSynthesis.resume();
     }
@@ -3699,7 +3759,385 @@ function openCoachModal() {
 }
 
 function closeCoachModal() {
+  stopCoachMediaCapture();
   document.getElementById("coachModal").style.display = "none";
+}
+
+// ============================================================================
+// COACH MULTIMEDIA: VOZ (DICTADO), AUDIO Y FOTOS
+// ============================================================================
+let coachPendingMedia = null; // { type: "image"|"audio", mimeType, data (base64), previewUrl?, label }
+let coachRecognition = null;
+let coachIsDictating = false;
+let coachMediaRecorder = null;
+let coachActiveStream = null;
+let coachAudioStarting = false;
+let coachRecordSessionId = 0;
+let coachDiscardOnStop = false;
+let coachRecordTimer = null;
+let coachMediaLoadId = 0;
+
+function isSafeImageDataUrl(url) {
+  return typeof url === "string" && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(url);
+}
+
+function inferAudioMimeFromName(fileName) {
+  const lower = String(fileName || "").toLowerCase();
+  if (lower.endsWith(".m4a") || lower.endsWith(".mp4")) return "audio/m4a";
+  if (lower.endsWith(".mp3")) return "audio/mp3";
+  if (lower.endsWith(".mpeg")) return "audio/mpeg";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".ogg") || lower.endsWith(".oga")) return "audio/ogg";
+  if (lower.endsWith(".opus")) return "audio/opus";
+  if (lower.endsWith(".aac")) return "audio/aac";
+  if (lower.endsWith(".webm")) return "audio/webm";
+  if (lower.endsWith(".flac")) return "audio/flac";
+  return "";
+}
+
+function stopCoachMediaCapture() {
+  coachMediaLoadId++;
+  if (coachRecognition) {
+    const oldRec = coachRecognition;
+    coachRecognition = null;
+    try { oldRec.abort(); } catch (e) { try { oldRec.stop(); } catch (e2) {} }
+  }
+  coachIsDictating = false;
+  const dictBtn = document.getElementById("btnCoachDictate");
+  if (dictBtn) { dictBtn.innerText = "🎙️ Dictar"; dictBtn.classList.remove("recording"); }
+
+  coachRecordSessionId++;
+  coachDiscardOnStop = true;
+  coachAudioStarting = false;
+  if (coachMediaRecorder && coachMediaRecorder.state !== "inactive") {
+    try { coachMediaRecorder.stop(); } catch (e) {}
+  }
+  coachMediaRecorder = null;
+  if (coachActiveStream) {
+    try { coachActiveStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    coachActiveStream = null;
+  }
+  if (coachRecordTimer) { clearInterval(coachRecordTimer); coachRecordTimer = null; }
+  const audBtn = document.getElementById("btnCoachAudio");
+  if (audBtn) { audBtn.innerText = "🔊 Audio"; audBtn.classList.remove("recording"); }
+}
+
+function clearCoachPendingMedia() {
+  coachMediaLoadId++;
+  coachPendingMedia = null;
+  const prev = document.getElementById("coachMediaPreview");
+  if (prev) { prev.style.display = "none"; prev.innerHTML = ""; }
+  const pInput = document.getElementById("coachPhotoInput");
+  if (pInput) pInput.value = "";
+  const aInput = document.getElementById("coachAudioInput");
+  if (aInput) aInput.value = "";
+}
+
+function renderCoachMediaPreview() {
+  const prev = document.getElementById("coachMediaPreview");
+  if (!prev) return;
+  if (!coachPendingMedia) {
+    prev.style.display = "none";
+    prev.innerHTML = "";
+    return;
+  }
+  prev.style.display = "flex";
+  const thumb = (coachPendingMedia.type === "image" && isSafeImageDataUrl(coachPendingMedia.previewUrl))
+    ? `<img src="${escapeHtml(coachPendingMedia.previewUrl)}" alt="Vista previa" />`
+    : `<span style="font-size:1.3rem;">🎙️</span>`;
+  prev.innerHTML = `${thumb}<span style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(coachPendingMedia.label || "Archivo adjunto")}</span><button class="btn-arrow" onclick="clearCoachPendingMedia()">✖</button>`;
+}
+
+function toggleCoachDictation() {
+  const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Rec) {
+    appendCoachChat("assistant", "Tu navegador no soporta dictado directo. Usa el botón 🔊 Audio para grabar una nota de voz o escribe tu consulta.", false);
+    return;
+  }
+  if (coachRecognition) {
+    const active = coachRecognition;
+    coachRecognition = null;
+    coachIsDictating = false;
+    try { active.stop(); } catch (e) {}
+    const btn = document.getElementById("btnCoachDictate");
+    if (btn) { btn.innerText = "🎙️ Dictar"; btn.classList.remove("recording"); }
+    return;
+  }
+  const rec = new Rec();
+  coachRecognition = rec;
+  coachIsDictating = true;
+  rec.lang = "es-PE";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+  const btn = document.getElementById("btnCoachDictate");
+  if (btn) { btn.innerText = "⏹️ Escuchando..."; btn.classList.add("recording"); }
+
+  rec.onresult = event => {
+    if (rec !== coachRecognition) return;
+    const transcript = event.results && event.results[0] && event.results[0][0]
+      ? String(event.results[0][0].transcript || "").trim()
+      : "";
+    if (transcript) {
+      const input = document.getElementById("coachInputText");
+      if (input) input.value = (input.value ? input.value + " " : "") + transcript;
+    }
+  };
+  rec.onerror = event => {
+    if (rec !== coachRecognition) return;
+    coachRecognition = null;
+    coachIsDictating = false;
+    if (btn) { btn.innerText = "🎙️ Dictar"; btn.classList.remove("recording"); }
+    const errCode = event && event.error ? String(event.error) : "";
+    if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+      appendCoachChat("assistant", "No hay permiso de micrófono o dictado en este WebView. Prueba 🔊 Audio o escribe tu consulta.", false);
+    }
+  };
+  rec.onend = () => {
+    if (rec !== coachRecognition) return;
+    coachRecognition = null;
+    coachIsDictating = false;
+    if (btn) { btn.innerText = "🎙️ Dictar"; btn.classList.remove("recording"); }
+  };
+  try {
+    rec.start();
+  } catch (e) {
+    coachRecognition = null;
+    coachIsDictating = false;
+    if (btn) { btn.innerText = "🎙️ Dictar"; btn.classList.remove("recording"); }
+    appendCoachChat("assistant", "No se pudo iniciar el dictado por voz en este navegador.", false);
+  }
+}
+
+function blobToBase64Data(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const idx = result.indexOf(",");
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function toggleCoachAudioRecord() {
+  const btn = document.getElementById("btnCoachAudio");
+  if (coachMediaRecorder && coachMediaRecorder.state !== "inactive") {
+    coachDiscardOnStop = false;
+    coachMediaRecorder.stop();
+    return;
+  }
+  if (coachAudioStarting) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+    appendCoachChat("assistant", "Tu navegador no permite grabar audio directo. Usa 📎 Clip para adjuntar un audio.", false);
+    return;
+  }
+  const sessionId = ++coachRecordSessionId;
+  coachAudioStarting = true;
+  coachDiscardOnStop = false;
+  let stream = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const modal = document.getElementById("coachModal");
+    if (sessionId !== coachRecordSessionId || (modal && modal.style.display === "none")) {
+      stream.getTracks().forEach(t => t.stop());
+      return;
+    }
+    coachActiveStream = stream;
+    const chunks = [];
+    const startedAt = Date.now();
+    const preferredMime = MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm")
+      ? "audio/webm"
+      : (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "");
+    const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+    coachMediaRecorder = recorder;
+
+    recorder.ondataavailable = e => {
+      if (e.data && e.data.size > 0) chunks.push(e.data);
+    };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      if (coachActiveStream === stream) coachActiveStream = null;
+      if (sessionId === coachRecordSessionId) {
+        if (coachRecordTimer) { clearInterval(coachRecordTimer); coachRecordTimer = null; }
+        if (btn) { btn.innerText = "🔊 Audio"; btn.classList.remove("recording"); }
+        coachMediaRecorder = null;
+      }
+      if (coachDiscardOnStop || sessionId !== coachRecordSessionId) return;
+      const rawMime = (recorder.mimeType || preferredMime || "audio/webm").split(";")[0].toLowerCase();
+      const mimeType = rawMime === "audio/mp4" ? "audio/m4a" : rawMime;
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      const blob = new Blob(chunks, { type: rawMime });
+      if (blob.size === 0) return;
+      if (blob.size > 2500000) {
+        appendCoachChat("assistant", "El audio supera el límite de 2.5 MB. Graba un clip más corto (máx. 45s).", false);
+        return;
+      }
+      try {
+        const b64 = await blobToBase64Data(blob);
+        if (sessionId !== coachRecordSessionId) return;
+        coachPendingMedia = {
+          type: "audio",
+          mimeType: mimeType,
+          data: b64,
+          label: `Nota de voz (${formatMMSS(elapsedSec)})`
+        };
+        renderCoachMediaPreview();
+      } catch (e) {
+        appendCoachChat("assistant", "Error procesando el audio.", false);
+      }
+    };
+
+    recorder.start();
+    coachAudioStarting = false;
+    if (btn) { btn.innerText = "⏹️ 00:00"; btn.classList.add("recording"); }
+    coachRecordTimer = setInterval(() => {
+      if (sessionId !== coachRecordSessionId) return;
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (btn) btn.innerText = `⏹️ ${formatMMSS(secs)}`;
+      if (secs >= 45 && recorder.state !== "inactive") {
+        recorder.stop();
+      }
+    }, 500);
+  } catch (e) {
+    if (stream) {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e2) {}
+    }
+    if (coachActiveStream === stream) coachActiveStream = null;
+    if (sessionId === coachRecordSessionId) {
+      coachAudioStarting = false;
+      coachMediaRecorder = null;
+      if (btn) { btn.innerText = "🔊 Audio"; btn.classList.remove("recording"); }
+      appendCoachChat("assistant", "No se pudo iniciar la grabación de audio. Verifica permiso de micrófono o usa 📎 Clip.", false);
+    }
+  }
+}
+
+async function handleCoachAudioFileSelected(event) {
+  const inputEl = event && event.target ? event.target : null;
+  const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+  if (!file) return;
+  const loadId = ++coachMediaLoadId;
+  try {
+    if (file.size > 2500000) {
+      appendCoachChat("assistant", "El archivo de audio supera 2.5 MB. Usa un clip más corto.", false);
+      return;
+    }
+    let mimeType = (file.type || "").split(";")[0].trim().toLowerCase();
+    if (!mimeType) mimeType = inferAudioMimeFromName(file.name);
+    if (mimeType === "audio/mp4" || mimeType === "audio/x-m4a") mimeType = "audio/m4a";
+    if (!mimeType || !mimeType.startsWith("audio/")) {
+      appendCoachChat("assistant", "Formato de audio no reconocido. Usa mp3, m4a, wav, ogg o webm.", false);
+      return;
+    }
+    const b64 = await blobToBase64Data(file);
+    if (loadId !== coachMediaLoadId) return;
+    coachPendingMedia = {
+      type: "audio",
+      mimeType: mimeType,
+      data: b64,
+      label: file.name || "Audio adjunto"
+    };
+    renderCoachMediaPreview();
+  } catch (e) {
+    if (loadId === coachMediaLoadId) appendCoachChat("assistant", "No se pudo leer el archivo de audio.", false);
+  } finally {
+    if (inputEl) inputEl.value = "";
+  }
+}
+
+function compressImageFileToJpeg(file, maxDim = 1024, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    if (file.type && !file.type.startsWith("image/")) {
+      reject(new Error("El archivo no es una imagen"));
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      reject(new Error("Imagen demasiado grande (máx. 20 MB)"));
+      return;
+    }
+    const useObjectUrl = typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+    const objUrl = useObjectUrl ? URL.createObjectURL(file) : null;
+    const img = new Image();
+    const cleanup = () => { if (objUrl && URL.revokeObjectURL) { try { URL.revokeObjectURL(objUrl); } catch (e) {} } };
+    img.onerror = () => { cleanup(); reject(new Error("Imagen inválida")); };
+    img.onload = () => {
+      try {
+        let w = img.width;
+        let h = img.height;
+        if (!w || !h) { cleanup(); reject(new Error("Dimensiones inválidas")); return; }
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+          else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { cleanup(); reject(new Error("Canvas no disponible")); return; }
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        const m = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+        cleanup();
+        if (!m || !m[2]) { reject(new Error("Error comprimiendo imagen")); return; }
+        resolve({ dataUrl, base64: m[2], mimeType: m[1] });
+      } catch (err) {
+        cleanup();
+        reject(err);
+      }
+    };
+    if (objUrl) {
+      img.src = objUrl;
+    } else {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Error leyendo foto"));
+      reader.onload = () => { img.src = String(reader.result || ""); };
+      reader.readAsDataURL(file);
+    }
+  });
+}
+
+async function handleCoachPhotoSelected(event) {
+  const inputEl = event && event.target ? event.target : null;
+  const file = inputEl && inputEl.files ? inputEl.files[0] : null;
+  if (!file) return;
+  const loadId = ++coachMediaLoadId;
+  try {
+    const compressed = await compressImageFileToJpeg(file, 1024, 0.78);
+    if (loadId !== coachMediaLoadId) return;
+    if (compressed.base64.length > 3200000) {
+      appendCoachChat("assistant", "La foto es demasiado pesada incluso comprimida. Intenta otra imagen.", false);
+      return;
+    }
+    coachPendingMedia = {
+      type: "image",
+      mimeType: compressed.mimeType,
+      data: compressed.base64,
+      previewUrl: compressed.dataUrl,
+      label: file.name || "Foto adjunta"
+    };
+    renderCoachMediaPreview();
+  } catch (e) {
+    if (loadId === coachMediaLoadId) appendCoachChat("assistant", "No se pudo procesar la foto.", false);
+  } finally {
+    if (inputEl) inputEl.value = "";
+  }
+}
+
+function speakCoachReplyText(btnId) {
+  const el = document.getElementById(btnId);
+  if (!el) return;
+  if (!("speechSynthesis" in window)) {
+    appendCoachChat("assistant", "Tu navegador no soporta lectura en voz alta.", false);
+    return;
+  }
+  const txt = (el.dataset && el.dataset.plainText) ? el.dataset.plainText : el.innerText;
+  if (txt) {
+    speak(txt.slice(0, 600), { force: true });
+  }
 }
 
 function sendCoachQuickPrompt(promptText) {
@@ -3869,14 +4307,20 @@ function applyCoachAction(actionId) {
   return applied;
 }
 
-function appendCoachChat(sender, text, allowBasicHtml = false, actions = []) {
+function appendCoachChat(sender, text, allowBasicHtml = false, actions = [], mediaMeta = null) {
   const container = document.getElementById("coachChatContainer");
   const msgDiv = document.createElement("div");
   const msgId = "cmsg_" + Date.now() + "_" + Math.floor(Math.random()*1000);
   msgDiv.id = msgId;
   msgDiv.className = sender === "user" ? "coach-msg-user" : "coach-msg-bot";
   const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
-  msgDiv.innerHTML = safeText.replace(/\n/g, "<br>") + buildCoachActionsHtml(actions);
+  let mediaHtml = "";
+  if (mediaMeta && mediaMeta.type === "image" && isSafeImageDataUrl(mediaMeta.previewUrl)) {
+    mediaHtml = `<img class="coach-msg-thumb" src="${escapeHtml(mediaMeta.previewUrl)}" alt="Foto enviada" />`;
+  } else if (mediaMeta && mediaMeta.type === "audio") {
+    mediaHtml = `<div style="margin-bottom:4px; font-size:0.76rem; color:var(--primary-dim);">🎙️ ${escapeHtml(mediaMeta.label || "Audio adjunto")}</div>`;
+  }
+  msgDiv.innerHTML = mediaHtml + safeText.replace(/\n/g, "<br>") + buildCoachActionsHtml(actions);
   container.appendChild(msgDiv);
   container.scrollTop = container.scrollHeight;
   return msgId;
@@ -3886,7 +4330,18 @@ function updateCoachChat(msgId, text, allowBasicHtml = false, actions = []) {
   const el = document.getElementById(msgId);
   if (el) {
     const safeText = allowBasicHtml ? String(text ?? "") : escapeHtml(text);
-    el.innerHTML = safeText.replace(/\n/g, "<br>") + buildCoachActionsHtml(actions);
+    const speakBtn = `<div style="margin-top:6px;"><button class="btn-arrow" style="font-size:0.72rem;" onclick="speakCoachReplyText('${msgId}')">🔊 Escuchar</button></div>`;
+    el.innerHTML = `<div class="coach-msg-body">${safeText.replace(/\n/g, "<br>")}</div>` + buildCoachActionsHtml(actions) + speakBtn;
+    if (el.dataset) {
+      const raw = String(text ?? "");
+      if (allowBasicHtml) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = raw;
+        el.dataset.plainText = (tmp.textContent || tmp.innerText || raw).replace(/\s+/g, " ").trim();
+      } else {
+        el.dataset.plainText = raw.replace(/\s+/g, " ").trim();
+      }
+    }
     const container = document.getElementById("coachChatContainer");
     if (container) container.scrollTop = container.scrollHeight;
   }
@@ -3895,14 +4350,23 @@ function updateCoachChat(msgId, text, allowBasicHtml = false, actions = []) {
 async function sendCoachMessage(overrideText = null) {
   const inputEl = document.getElementById("coachInputText");
   const query = (overrideText || inputEl.value).trim();
-  if (!query) return;
-  if (!overrideText) inputEl.value = "";
+  const media = overrideText ? null : coachPendingMedia;
+  if (!query && !media) return;
+  if (!overrideText) {
+    inputEl.value = "";
+    clearCoachPendingMedia();
+  }
 
-  appendCoachChat("user", query);
-  const typingId = appendCoachChat("assistant", "🤔 <i>Analizando tu contextura, rutina e historial...</i>", true);
+  const displayQuery = query || (media && media.type === "image" ? "Analiza esta foto y dame recomendaciones." : "Analiza este audio y dame recomendaciones.");
+  appendCoachChat("user", displayQuery, false, [], media);
+  const typingId = appendCoachChat("assistant", media ? "🤔 <i>Analizando tu archivo multimedia, contextura y rutina...</i>" : "🤔 <i>Analizando tu contextura, rutina e historial...</i>", true);
 
   try {
-    const result = await queryCoachIntelligence(query);
+    const result = await queryCoachIntelligence(displayQuery, media);
+    if (result && result.restoreMedia && media && !coachPendingMedia) {
+      coachPendingMedia = media;
+      renderCoachMediaPreview();
+    }
     if (result && typeof result === "object" && "html" in result) {
       updateCoachChat(typingId, result.html, true, result.actions || []);
     } else if (result && typeof result === "object" && "text" in result) {
@@ -3915,54 +4379,63 @@ async function sendCoachMessage(overrideText = null) {
   }
 }
 
-async function callRemoteCoachAgent(userMsg) {
-  if (!gasUrl) return null;
+async function callRemoteCoachAgent(userMsg, media = null) {
+  if (!gasUrl) return { ok: false, status: "no_url", message: "No hay URL de Google Apps Script configurada." };
   const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
-  const timeoutId = controller ? setTimeout(() => controller.abort(), 22000) : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), media ? 55000 : 22000) : null;
   try {
     const ex = getActiveEx();
     const { imc, categoria } = getProfileMetrics(userProfile);
+    const reqBody = {
+      accion: "coach_agent",
+      pregunta: userMsg,
+      perfil: { ...userProfile, imc, categoria },
+      horario: weekSchedule,
+      rutina: Object.keys(RUTINA).reduce((acc, bk) => {
+        acc[bk] = RUTINA[bk].ejercicios.map(e => ({
+          id: e.id, nombre: e.nombre, peso: getExConfig(e).peso,
+          series: e.series, reps: e.reps,
+          descansoSerie: getExConfig(e).descansoSerie
+        }));
+        return acc;
+      }, {}),
+      sesionHoy: {
+        bloque: RUTINA[currentBlockKey].titulo,
+        ejercicioActual: ex ? ex.nombre : "Inicio",
+        tiempoSeries: formatMMSS(totalWorkSec),
+        tiempoArmado: formatMMSS(totalSetupSec),
+        tiempoDescanso: formatMMSS(totalRestSec)
+      }
+    };
+    if (media && media.type && media.mimeType && media.data) {
+      reqBody.media = { type: media.type, mimeType: media.mimeType, data: media.data };
+    }
     const res = await fetch(gasUrl, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       signal: controller ? controller.signal : undefined,
-      body: JSON.stringify({
-        accion: "coach_agent",
-        pregunta: userMsg,
-        perfil: { ...userProfile, imc, categoria },
-        horario: weekSchedule,
-        rutina: Object.keys(RUTINA).reduce((acc, bk) => {
-          acc[bk] = RUTINA[bk].ejercicios.map(e => ({
-            id: e.id, nombre: e.nombre, peso: getExConfig(e).peso,
-            series: e.series, reps: e.reps,
-            descansoSerie: getExConfig(e).descansoSerie
-          }));
-          return acc;
-        }, {}),
-        sesionHoy: {
-          bloque: RUTINA[currentBlockKey].titulo,
-          ejercicioActual: ex ? ex.nombre : "Inicio",
-          tiempoSeries: formatMMSS(totalWorkSec),
-          tiempoArmado: formatMMSS(totalSetupSec),
-          tiempoDescanso: formatMMSS(totalRestSec)
-        }
-      })
+      body: JSON.stringify(reqBody)
     });
     if (!res.ok) {
       console.warn("Coach remoto HTTP:", res.status);
-      return null;
+      return { ok: false, status: "http_error", message: `Error de conexión (HTTP ${res.status}).` };
     }
     const data = await res.json();
     if (data && data.status === "ok" && typeof data.mensaje === "string") {
-      return { text: data.mensaje, actions: Array.isArray(data.acciones) ? data.acciones : [] };
+      return { ok: true, text: data.mensaje, actions: Array.isArray(data.acciones) ? data.acciones : [] };
     }
-    if (data && data.status && data.status !== "ok") {
-      console.warn("Coach remoto estado:", data.status, data.message || "");
-    }
-    return null;
+    const status = (data && data.status) ? String(data.status) : "error";
+    const msg = (data && data.message) ? String(data.message) : "No se pudo procesar en el servidor.";
+    console.warn("Coach remoto estado:", status, msg);
+    return { ok: false, status, message: msg };
   } catch (e) {
+    const isAbort = e && e.name === "AbortError";
     console.warn("Coach remoto no disponible, usando motor local:", e);
-    return null;
+    return {
+      ok: false,
+      status: isAbort ? "timeout" : "network_error",
+      message: isAbort ? "Tiempo de espera agotado enviando el archivo." : "No hubo conexión con Google Apps Script."
+    };
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -4168,9 +4641,21 @@ function runLocalAgenticCoach(userMsg) {
   };
 }
 
-async function queryCoachIntelligence(userMsg) {
-  const remote = await callRemoteCoachAgent(userMsg);
-  if (remote) return remote;
+async function queryCoachIntelligence(userMsg, media = null) {
+  const remote = await callRemoteCoachAgent(userMsg, media);
+  if (remote && remote.ok) return remote;
+  if (media) {
+    const status = remote ? remote.status : "error";
+    const reason = (status === "no_key")
+      ? "Falta configurar <code>GEMINI_API_KEY</code> en Google Apps Script → Propiedades de secuencia de comandos y publicar una nueva versión de <code>Codigo.js</code>."
+      : escapeHtml((remote && remote.message) ? remote.message : "Error desconocido al enviar el archivo.");
+    return {
+      html: `📎 <b>No se pudo analizar ${media.type === "image" ? "la foto" : "el audio"}:</b> ${reason}<br><br>` +
+        `El adjunto se restauró arriba para que puedas reintentar, o usa <b>🎙️ Dictar</b> para consultar al Coach local.`,
+      actions: [],
+      restoreMedia: true
+    };
+  }
   return runLocalAgenticCoach(userMsg);
 }
 
