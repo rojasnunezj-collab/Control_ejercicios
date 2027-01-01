@@ -1542,6 +1542,8 @@ let setupPhaseReason = "change"; // "change" (entre ejercicios) o "warmup" (tras
 let lastRestCountedAt = 0;
 let setupStartTime = 0;
 let lastSetupCountedSec = 0;
+let workStartTime = 0;
+let lastWorkCountedSec = 0;
 let currentEffectiveSecPerRep = 0;
 
 let voiceEnabled = true;
@@ -1622,6 +1624,7 @@ function handleResumeFromBackground() {
   restoreScoopTimerIfActive();
   syncRestTimerIfActive();
   syncSetupTimerIfActive();
+  syncWorkTimerIfActive();
   if (stage === "IDLE" && completedSetsDate !== getTodayDateKey()) {
     ensureCurrentSessionDate();
     resetSessionForNewDay();
@@ -1833,6 +1836,7 @@ function updateExConfig(field, value) {
   const isViewingActive = (currentExIdx === activeExIdx);
   if (isViewingActive) {
     if (field === "descansoSerie" && stage === "REST_SET") {
+      accrueRestSeconds();
       restTargetEndTime = Date.now() + normalizedVal * 1000;
       localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
       restRemainingSeconds = normalizedVal;
@@ -1840,6 +1844,7 @@ function updateExConfig(field, value) {
       saveSessionState();
       renderStageBox();
     } else if (field === "descansoArmado" && stage === "REST_AFTER_SETUP") {
+      accrueRestSeconds();
       restTargetEndTime = Date.now() + normalizedVal * 1000;
       localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
       restRemainingSeconds = normalizedVal;
@@ -1847,6 +1852,7 @@ function updateExConfig(field, value) {
       saveSessionState();
       renderStageBox();
     } else if (field === "descansoParte" && stage === "REST_PART") {
+      accrueRestSeconds();
       const baseTarget = restTargetEndTime || (Date.now() + restRemainingSeconds * 1000);
       const deltaMs = (normalizedVal - (prevValue || 8)) * 1000;
       restTargetEndTime = Math.max(Date.now(), baseTarget + deltaMs);
@@ -1859,6 +1865,7 @@ function updateExConfig(field, value) {
       saveSessionState();
       renderStageBox();
     } else if (field === "descansoCalentamiento" && stage === "WARMUP_REST") {
+      accrueRestSeconds();
       const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
       const deltaMs = (normalizedVal - (prevValue || 25)) * 1000;
       restTargetEndTime = Math.max(Date.now(), baseTarget + deltaMs);
@@ -2049,6 +2056,8 @@ function clearTimers() {
   repTimeout = null;
   restTargetEndTime = 0;
   lastRestCountedAt = 0;
+  workStartTime = 0;
+  lastWorkCountedSec = 0;
   localStorage.removeItem("gym_rest_target_time");
   if ("speechSynthesis" in window) {
     try { window.speechSynthesis.cancel(); } catch (e) {}
@@ -2080,6 +2089,8 @@ function cancelPrep() {
 
 function startWarmupRoutine(step = 1) {
   initAudio();
+  if (stage === "WARMUP_WORK") syncWorkTimerIfActive();
+  accrueRestSeconds();
   clearTimers();
   isWarmupSet = true;
   currentWarmupStep = step;
@@ -2115,6 +2126,8 @@ function startWarmupWork() {
   stage = "WARMUP_WORK";
   currentRepCount = 0;
   currentWorkSeconds = 0;
+  workStartTime = Date.now();
+  lastWorkCountedSec = 0;
   playBeep(880, 0.25, "triangle");
   if (currentWarmupStep === 1) {
     speak("¡Va! Diez repeticiones suaves.");
@@ -2124,10 +2137,7 @@ function startWarmupWork() {
   renderAll();
 
   timerInterval = setInterval(() => {
-    currentWorkSeconds++;
-    totalWorkSec++;
-    updateTotalsUI();
-    renderStageBox();
+    syncWorkTimerIfActive();
   }, 1000);
 
   function scheduleWarmupRep() {
@@ -2166,6 +2176,7 @@ function startWarmupWork() {
 
 // Descanso configurable entre Calentamiento 1 y Calentamiento 2
 function startWarmupRest(seconds = null, existingTargetEndTime = null, restoreViewIdx = null, existingLastCountedAt = null) {
+  if (stage === "WARMUP_WORK") syncWorkTimerIfActive();
   clearTimers();
   const ex = getActiveEx();
   const cfg = getExConfig(ex);
@@ -2199,11 +2210,14 @@ function startWarmupRest(seconds = null, existingTargetEndTime = null, restoreVi
     const prevRemaining = warmupRestRemainingSeconds;
     const remaining = Math.max(0, Math.ceil((restTargetEndTime - now) / 1000));
     warmupRestRemainingSeconds = remaining;
-    const elapsedSec = Math.floor((now - lastRestCountedAt) / 1000);
-    if (elapsedSec > 0) {
-      totalRestSec += elapsedSec;
-      lastRestCountedAt += elapsedSec * 1000;
-      updateTotalsUI();
+    if (lastRestCountedAt > 0) {
+      const countedUntil = Math.min(now, restTargetEndTime);
+      const elapsedSec = Math.max(0, Math.floor((countedUntil - lastRestCountedAt) / 1000));
+      if (elapsedSec > 0) {
+        totalRestSec += elapsedSec;
+        lastRestCountedAt += elapsedSec * 1000;
+        updateTotalsUI();
+      }
     }
 
     if (remaining !== prevRemaining && remaining <= 3 && remaining > 0) {
@@ -2221,6 +2235,7 @@ function startWarmupRest(seconds = null, existingTargetEndTime = null, restoreVi
 
 function adjustWarmupRestLive(delta) {
   if (stage !== "WARMUP_REST") return;
+  accrueRestSeconds();
   const baseTarget = restTargetEndTime || (Date.now() + warmupRestRemainingSeconds * 1000);
   restTargetEndTime = Math.max(Date.now(), baseTarget + delta * 1000);
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
@@ -2242,6 +2257,7 @@ function adjustWarmupRestLive(delta) {
 }
 
 function finishWarmupSet() {
+  if (stage === "WARMUP_WORK") syncWorkTimerIfActive();
   clearTimers();
   const ex = getActiveEx();
   warmupCompletedMap[ex.id] = true;
@@ -2251,6 +2267,8 @@ function finishWarmupSet() {
 }
 
 function cancelWarmupAndGoToWork() {
+  if (stage === "WARMUP_WORK") syncWorkTimerIfActive();
+  accrueRestSeconds();
   clearTimers();
   const ex = getActiveEx();
   const cfg = getExConfig(ex);
@@ -2262,6 +2280,7 @@ function cancelWarmupAndGoToWork() {
 
 function startPrepCountdown(extraSeconds = 0, introSpeech = null) {
   initAudio();
+  accrueRestSeconds();
   clearTimers();
   currentExIdx = activeExIdx;
   const ex = getActiveEx();
@@ -2303,6 +2322,8 @@ function startActiveWorkSet() {
   stage = "WORK";
   currentRepCount = 0;
   currentWorkSeconds = 0;
+  workStartTime = Date.now();
+  lastWorkCountedSec = 0;
 
   const ex = getActiveEx();
   const cfg = getExConfig(ex);
@@ -2318,12 +2339,9 @@ function startActiveWorkSet() {
   speak("¡Va!");
   renderAll();
 
-  // Reloj real de segundos en serie
+  // Reloj real de segundos en serie basado en timestamp
   timerInterval = setInterval(() => {
-    currentWorkSeconds++;
-    totalWorkSec++;
-    updateTotalsUI();
-    renderStageBox();
+    syncWorkTimerIfActive();
   }, 1000);
 
   // Marcapasos de repeticiones
@@ -2360,6 +2378,7 @@ function restartCurrentSetCountdown() {
 
 // 3. Terminar Serie -> Confirmar Reps (y autocalibrar en Serie 1 si desea)
 function finishWorkSet() {
+  syncWorkTimerIfActive();
   clearTimers();
   currentExIdx = activeExIdx;
   const ex = getActiveEx();
@@ -2471,7 +2490,23 @@ function confirmSetAndProceed(calibratePace = false) {
   }
 }
 
+function accrueRestSeconds(now = Date.now()) {
+  if (
+    (stage !== "WARMUP_REST" && stage !== "REST_SET" && stage !== "REST_PART" && stage !== "REST_AFTER_SETUP") ||
+    !(lastRestCountedAt > 0) ||
+    !(restTargetEndTime > 0)
+  ) return;
+  const countedUntil = Math.min(now, restTargetEndTime);
+  const elapsedSec = Math.max(0, Math.floor((countedUntil - lastRestCountedAt) / 1000));
+  if (elapsedSec > 0) {
+    totalRestSec += elapsedSec;
+    lastRestCountedAt += elapsedSec * 1000;
+    updateTotalsUI();
+  }
+}
+
 function finishRestPhase() {
+  accrueRestSeconds();
   const endedStage = stage;
   const ex = getActiveEx();
   const nextPartLabel = (ex && ex.partes && ex.partes[currentPartIdx]) ? ex.partes[currentPartIdx] : "siguiente parte";
@@ -2501,11 +2536,14 @@ function startRestTimer(restType, seconds, existingTargetEndTime = null, restore
     const prevRemaining = restRemainingSeconds;
     const remaining = Math.max(0, Math.ceil((restTargetEndTime - now) / 1000));
     restRemainingSeconds = remaining;
-    const elapsedSec = Math.floor((now - lastRestCountedAt) / 1000);
-    if (elapsedSec > 0) {
-      totalRestSec += elapsedSec;
-      lastRestCountedAt += elapsedSec * 1000;
-      updateTotalsUI();
+    if (lastRestCountedAt > 0) {
+      const countedUntil = Math.min(now, restTargetEndTime);
+      const elapsedSec = Math.max(0, Math.floor((countedUntil - lastRestCountedAt) / 1000));
+      if (elapsedSec > 0) {
+        totalRestSec += elapsedSec;
+        lastRestCountedAt += elapsedSec * 1000;
+        updateTotalsUI();
+      }
     }
 
     if (remaining !== prevRemaining && remaining <= 3 && remaining > 0) {
@@ -2524,6 +2562,7 @@ function adjustRestLive(delta) {
     adjustWarmupRestLive(delta);
     return;
   }
+  accrueRestSeconds();
   const baseTarget = restTargetEndTime || (Date.now() + restRemainingSeconds * 1000);
   restTargetEndTime = Math.max(Date.now(), baseTarget + delta * 1000);
   localStorage.setItem("gym_rest_target_time", String(restTargetEndTime));
@@ -2594,6 +2633,18 @@ function syncSetupTimerIfActive() {
     totalSetupSec += (elapsed - lastSetupCountedSec);
     lastSetupCountedSec = elapsed;
     currentSetupSeconds = elapsed;
+    updateTotalsUI();
+  }
+  renderStageBox();
+}
+
+function syncWorkTimerIfActive() {
+  if ((stage !== "WORK" && stage !== "WARMUP_WORK") || !workStartTime) return;
+  const elapsed = Math.max(0, Math.floor((Date.now() - workStartTime) / 1000));
+  if (elapsed > lastWorkCountedSec) {
+    totalWorkSec += (elapsed - lastWorkCountedSec);
+    lastWorkCountedSec = elapsed;
+    currentWorkSeconds = elapsed;
     updateTotalsUI();
   }
   renderStageBox();
@@ -3260,6 +3311,9 @@ function closeMiniApp() {
 }
 
 function finishWorkoutSession() {
+  syncWorkTimerIfActive();
+  syncSetupTimerIfActive();
+  accrueRestSeconds();
   const payload = {
     accion: "finalizar_rutina",
     bloque: RUTINA[currentBlockKey].titulo,
